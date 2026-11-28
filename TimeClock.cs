@@ -20,8 +20,8 @@ using System.Xml.Serialization;
 
 [assembly: AssemblyTitle("ClockIt!")]
 [assembly: AssemblyProduct("ClockIt!")]
-[assembly: AssemblyVersion("1.0.16.0")]
-[assembly: AssemblyFileVersion("1.0.16.0")]
+[assembly: AssemblyVersion("1.0.17.0")]
+[assembly: AssemblyFileVersion("1.0.17.0")]
 
 public class Employee
 {
@@ -78,6 +78,22 @@ public class PayrollEmailSettings
     public string Sender { get; set; }
     public string Recipient { get; set; }
     public string ProtectedPassword { get; set; }
+    public bool SendAutomatically { get; set; }
+    public DayOfWeek ScheduleDay { get; set; }
+    public int ScheduleMinute { get; set; }
+    public DateTime ScheduleStarts { get; set; }
+
+    public PayrollEmailSettings()
+    {
+        ScheduleDay = DayOfWeek.Monday;
+        ScheduleMinute = 9 * 60;
+    }
+}
+
+public class ScheduledPayrollDelivery
+{
+    public DateTime WeekStarting { get; set; }
+    public string Result { get; set; }
 }
 
 internal sealed class TimeClock : Form, IMessageFilter
@@ -112,6 +128,13 @@ internal sealed class TimeClock : Form, IMessageFilter
     private readonly string dataPath;
     private readonly string supervisorPath;
     private readonly string payrollEmailPath;
+    private readonly string payrollDeliveryPath;
+    private readonly System.Windows.Forms.Timer payrollTimer = new System.Windows.Forms.Timer { Interval = 15000 };
+    private PayrollEmailSettings scheduledPayrollEmail;
+    private ScheduledPayrollDelivery payrollDelivery;
+    private string payrollScheduleError;
+    private bool payrollDeliveryUnreadable;
+    private bool scheduledPayrollSending;
     private readonly Stopwatch inactivity = Stopwatch.StartNew();
     private ClockItUpdater.Update startupUpdate;
     private bool manualUpdateChecked;
@@ -176,6 +199,7 @@ internal sealed class TimeClock : Form, IMessageFilter
         dataPath = Path.Combine(dataDirectory, "time-records.xml");
         supervisorPath = Path.Combine(dataDirectory, "supervisor-pin.txt");
         payrollEmailPath = Path.Combine(dataDirectory, "payroll-email.xml");
+        payrollDeliveryPath = Path.Combine(dataDirectory, "payroll-delivery.xml");
         employees = File.Exists(dataPath) ? ReadRecords() : new List<Employee>();
         Text = AppName;
         Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
@@ -296,12 +320,21 @@ internal sealed class TimeClock : Form, IMessageFilter
             employeePin.Focus();
             Application.AddMessageFilter(this);
             RunFirstTimeSetup();
+            if (!IsDisposed)
+            {
+                scheduledPayrollEmail = ReadPayrollEmail();
+                ReadPayrollDelivery();
+                payrollTimer.Tick += (source, tick) => CheckScheduledPayroll();
+                payrollTimer.Start();
+                CheckScheduledPayroll();
+            }
             if (!IsDisposed && !manualUpdateChecked) await CheckForStartupUpdateAsync();
         };
         FormClosed += (sender, args) =>
         {
             Application.RemoveMessageFilter(this);
             timer.Dispose();
+            payrollTimer.Dispose();
         };
     }
 
@@ -1178,8 +1211,7 @@ internal sealed class TimeClock : Form, IMessageFilter
                 feedback.Text = "Sending through Gmail…";
                 try
                 {
-                    using (var message = CreatePayrollMessage(email, report.FirstDay, report.ToPdf(), report.OpenShifts))
-                        await Task.Run(() => SendGmail(email, message));
+                    await Task.Run(() => SendPayrollReport(email, report));
                     feedback.Text = "Gmail accepted the report for delivery.";
                 }
                 catch (Exception error)
@@ -1234,9 +1266,9 @@ internal sealed class TimeClock : Form, IMessageFilter
     private void ConfigurePayrollEmail(Form owner)
     {
         PayrollEmailSettings previous = ReadPayrollEmail();
-        using (var dialog = SupervisorDialog("Payroll email", 474, 390))
+        using (var dialog = SupervisorDialog("Payroll email", 474, 550))
         {
-            var layout = DialogLayout(dialog, 48, 0, 34, 55, 43);
+            var layout = DialogLayout(dialog, 48, 0, 160, 34, 55, 43);
             layout.Controls.Add(new Label
             {
                 Text = "Use a Gmail account with 2-Step Verification and a Google app password.",
@@ -1253,17 +1285,52 @@ internal sealed class TimeClock : Form, IMessageFilter
                 recipient.Text = previous.Recipient;
             }
             layout.Controls.Add(fields, 0, 1);
+            var schedulePanel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4 };
+            foreach (int height in new[] { 30, 38, 44, 39 })
+                schedulePanel.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            var automatic = new CheckBox
+            {
+                Dock = DockStyle.Fill, Text = "Send payroll automatically",
+                Checked = previous != null && previous.SendAutomatically
+            };
+            schedulePanel.Controls.Add(automatic, 0, 0);
+            var scheduleFields = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Enabled = automatic.Checked };
+            var scheduleDay = new ComboBox { AccessibleName = "Payroll send day", DropDownStyle = ComboBoxStyle.DropDownList, Width = 145 };
+            scheduleDay.Items.AddRange(Enum.GetValues(typeof(DayOfWeek)).Cast<object>().ToArray());
+            scheduleDay.SelectedItem = previous == null ? DayOfWeek.Monday : previous.ScheduleDay;
+            var scheduleTime = new DateTimePicker
+            {
+                AccessibleName = "Payroll send time", Format = DateTimePickerFormat.Custom, CustomFormat = "h:mm tt",
+                ShowUpDown = true, Width = 125,
+                Value = DateTime.Today.AddMinutes(previous == null ? 9 * 60 : previous.ScheduleMinute)
+            };
+            scheduleFields.Controls.Add(scheduleDay);
+            scheduleFields.Controls.Add(scheduleTime);
+            automatic.CheckedChanged += (source, args) => scheduleFields.Enabled = automatic.Checked;
+            schedulePanel.Controls.Add(scheduleFields, 0, 1);
+            schedulePanel.Controls.Add(new Label
+            {
+                Dock = DockStyle.Fill, ForeColor = Muted,
+                Text = "Uses this PC’s local time and sends the previous Monday–Sunday report while ClockIt! is running."
+            }, 0, 2);
+            schedulePanel.Controls.Add(new Label
+            {
+                Dock = DockStyle.Fill, ForeColor = Muted, AutoEllipsis = true,
+                Text = payrollScheduleError ?? (payrollDelivery == null ? "" :
+                    "Week of " + payrollDelivery.WeekStarting.ToString("MMM d") + " · " + payrollDelivery.Result)
+            }, 0, 3);
+            layout.Controls.Add(schedulePanel, 0, 2);
             var testToPayroll = new CheckBox
             {
                 Dock = DockStyle.Fill, Text = "Send test to payroll recipient"
             };
-            layout.Controls.Add(testToPayroll, 0, 2);
+            layout.Controls.Add(testToPayroll, 0, 3);
             var feedback = new Label
             {
                 Dock = DockStyle.Fill, ForeColor = Muted,
                 Text = previous == null ? "" : "Leave the app password blank to keep the saved password for this sender."
             };
-            layout.Controls.Add(feedback, 0, 3);
+            layout.Controls.Add(feedback, 0, 4);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill };
             Button save = AddDialogButton(actions, "Save", 100, true, () =>
             {
@@ -1273,9 +1340,16 @@ internal sealed class TimeClock : Form, IMessageFilter
                     string to = SingleEmailAddress(recipient.Text, "Payroll recipient address");
                     var settings = new PayrollEmailSettings
                     {
-                        Sender = from, Recipient = to, ProtectedPassword = ResolveAppPassword(from, password.Text, previous)
+                        Sender = from, Recipient = to, ProtectedPassword = ResolveAppPassword(from, password.Text, previous),
+                        SendAutomatically = automatic.Checked, ScheduleDay = (DayOfWeek)scheduleDay.SelectedItem,
+                        ScheduleMinute = scheduleTime.Value.Hour * 60 + scheduleTime.Value.Minute
                     };
+                    if (settings.SendAutomatically)
+                        settings.ScheduleStarts = previous != null && previous.SendAutomatically &&
+                            settings.ScheduleDay == previous.ScheduleDay && settings.ScheduleMinute == previous.ScheduleMinute
+                            ? previous.ScheduleStarts : DateTime.Now;
                     WriteAtomically(payrollEmailPath, stream => new XmlSerializer(typeof(PayrollEmailSettings)).Serialize(stream, settings));
+                    scheduledPayrollEmail = settings;
                     dialog.DialogResult = DialogResult.OK;
                 }
                 catch (FormatException error) { feedback.Text = error.Message; }
@@ -1288,7 +1362,7 @@ internal sealed class TimeClock : Form, IMessageFilter
             {
                 if (testing) return;
                 testing = true;
-                fields.Enabled = testToPayroll.Enabled = save.Enabled = test.Enabled = cancel.Enabled = false;
+                fields.Enabled = schedulePanel.Enabled = testToPayroll.Enabled = save.Enabled = test.Enabled = cancel.Enabled = false;
                 try
                 {
                     string from = SingleEmailAddress(sender.Text, "Gmail sender address");
@@ -1314,14 +1388,14 @@ internal sealed class TimeClock : Form, IMessageFilter
                 finally
                 {
                     testing = false;
-                    fields.Enabled = testToPayroll.Enabled = save.Enabled = test.Enabled = cancel.Enabled = true;
+                    fields.Enabled = schedulePanel.Enabled = testToPayroll.Enabled = save.Enabled = test.Enabled = cancel.Enabled = true;
                 }
             });
             cancel = AddDialogButton(actions, "Cancel", 95, false, dialog.Close);
             dialog.AcceptButton = save;
             dialog.CancelButton = cancel;
             dialog.FormClosing += (source, args) => { if (testing) args.Cancel = true; };
-            layout.Controls.Add(actions, 0, 4);
+            layout.Controls.Add(actions, 0, 5);
             new TouchKeyboard(dialog).Attach(false, sender, recipient, password);
             dialog.ShowDialog(owner);
         }
@@ -1345,6 +1419,80 @@ internal sealed class TimeClock : Form, IMessageFilter
         finally { Array.Clear(secret, 0, secret.Length); }
     }
 
+    private static DateTime? ScheduledPayrollWeek(PayrollEmailSettings settings, DateTime localNow)
+    {
+        if (settings == null || !settings.SendAutomatically) return null;
+        int daysSinceSendDay = ((int)localNow.DayOfWeek - (int)settings.ScheduleDay + 7) % 7;
+        DateTime due = localNow.Date.AddDays(-daysSinceSendDay).AddMinutes(settings.ScheduleMinute);
+        if (due > localNow) due = due.AddDays(-7);
+        return due < settings.ScheduleStarts ? (DateTime?)null : StartOfWeek(due).AddDays(-7);
+    }
+
+    private void ReadPayrollDelivery()
+    {
+        if (!File.Exists(payrollDeliveryPath)) return;
+        try
+        {
+            using (var stream = File.OpenRead(payrollDeliveryPath))
+                payrollDelivery = (ScheduledPayrollDelivery)new XmlSerializer(typeof(ScheduledPayrollDelivery)).Deserialize(stream);
+            if (payrollDelivery == null || payrollDelivery.WeekStarting == DateTime.MinValue || string.IsNullOrEmpty(payrollDelivery.Result))
+                throw new InvalidDataException("Invalid payroll delivery record.");
+        }
+        catch (Exception error)
+        {
+            Debug.WriteLine(error);
+            payrollDeliveryUnreadable = true;
+            payrollScheduleError = "Automatic sending paused because the saved delivery status could not be read.";
+        }
+    }
+
+    private void SavePayrollDelivery(DateTime week, string result)
+    {
+        var delivery = new ScheduledPayrollDelivery { WeekStarting = week, Result = result };
+        WriteAtomically(payrollDeliveryPath, stream => new XmlSerializer(typeof(ScheduledPayrollDelivery)).Serialize(stream, delivery));
+        payrollDelivery = delivery;
+        payrollScheduleError = null;
+    }
+
+    private async void CheckScheduledPayroll()
+    {
+        if (scheduledPayrollSending || payrollDeliveryUnreadable) return;
+        PayrollEmailSettings settings = scheduledPayrollEmail;
+        DateTime? dueWeek = ScheduledPayrollWeek(settings, DateTime.Now);
+        if (!dueWeek.HasValue || (payrollDelivery != null && payrollDelivery.WeekStarting >= dueWeek.Value)) return;
+
+        scheduledPayrollSending = true;
+        try
+        {
+            WeeklyPayrollReport report = BuildWeeklyReport(employees, dueWeek.Value);
+            if (report.Rows.Count == 0)
+            {
+                SavePayrollDelivery(dueWeek.Value, "No completed shifts. No email sent.");
+                return;
+            }
+
+            // Record the attempt before SMTP, which can accept a message without the app seeing a reply.
+            SavePayrollDelivery(dueWeek.Value, "Delivery unconfirmed. Check the recipient’s inbox before resending.");
+            string result;
+            try
+            {
+                await Task.Run(() => SendPayrollReport(settings, report));
+                result = "Gmail accepted the scheduled report.";
+            }
+            catch (Exception error)
+            {
+                result = GmailSendError(error) + " Check the inbox before resending.";
+            }
+            SavePayrollDelivery(dueWeek.Value, result);
+        }
+        catch (Exception error)
+        {
+            Debug.WriteLine(error);
+            payrollScheduleError = "Could not save the automatic payroll delivery status. Check the recipient’s inbox.";
+        }
+        finally { scheduledPayrollSending = false; }
+    }
+
     private PayrollEmailSettings ReadPayrollEmail()
     {
         if (!File.Exists(payrollEmailPath)) return null;
@@ -1355,6 +1503,13 @@ internal sealed class TimeClock : Form, IMessageFilter
                 var settings = (PayrollEmailSettings)new XmlSerializer(typeof(PayrollEmailSettings)).Deserialize(stream);
                 SingleEmailAddress(settings.Sender, "Gmail sender address");
                 SingleEmailAddress(settings.Recipient, "Payroll recipient address");
+                if (settings.ScheduleMinute < 0 || settings.ScheduleMinute >= 24 * 60 || !Enum.IsDefined(typeof(DayOfWeek), settings.ScheduleDay))
+                {
+                    settings.SendAutomatically = false;
+                    settings.ScheduleDay = DayOfWeek.Monday;
+                    settings.ScheduleMinute = 9 * 60;
+                }
+                if (settings.ScheduleStarts == DateTime.MinValue) settings.SendAutomatically = false;
                 return string.IsNullOrEmpty(settings.ProtectedPassword) ? null : settings;
             }
         }
@@ -1380,6 +1535,12 @@ internal sealed class TimeClock : Form, IMessageFilter
     private static string PayrollFileName(DateTime firstDay)
     {
         return "Timesheets-" + firstDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) + ".pdf";
+    }
+
+    private static void SendPayrollReport(PayrollEmailSettings email, WeeklyPayrollReport report)
+    {
+        using (var message = CreatePayrollMessage(email, report.FirstDay, report.ToPdf(), report.OpenShifts))
+            SendGmail(email, message);
     }
 
     private static MailMessage CreatePayrollMessage(PayrollEmailSettings email, DateTime firstDay, byte[] pdf, int openShifts)
