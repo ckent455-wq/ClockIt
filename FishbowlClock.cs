@@ -12,7 +12,8 @@ internal sealed class FishbowlClock : Button
 {
     private static readonly Color DeepBlue = Color.FromArgb(10, 30, 45);
     private enum Season { Winter, Spring, Summer, Fall }
-    private enum ClockOutAnimation { Caught, Floats, Eaten }
+    private enum ClockOutAnimation { Caught, Floats, Eaten, CandyCane, Present, MaskedDiver }
+    private const float MaskedDiverImpact = 0.47f;
 
     private static readonly Color[] WaterTops =
     {
@@ -78,7 +79,14 @@ internal sealed class FishbowlClock : Button
 
         transitionFish = employeeIndex;
         leaving = isLeaving;
-        if (isLeaving) clockOutAnimation = (ClockOutAnimation)costumeRandom.Next(3);
+        if (isLeaving)
+        {
+            int yearRoundCount = (int)ClockOutAnimation.Eaten + 1;
+            int seasonalCount = season == Season.Winter ? 2 : season == Season.Fall ? 1 : 0;
+            int pick = costumeRandom.Next(yearRoundCount + seasonalCount);
+            clockOutAnimation = season == Season.Fall && pick == yearRoundCount
+                ? ClockOutAnimation.MaskedDiver : (ClockOutAnimation)pick;
+        }
         transitionStart = (float)swimming.Elapsed.TotalSeconds;
         transition.Restart();
         if (leaving && clockOutAnimation == ClockOutAnimation.Eaten)
@@ -413,6 +421,7 @@ internal sealed class FishbowlClock : Button
         double cycle = time * speed + offset;
         float x = 400 + (float)Math.Sin(cycle) * 152;
         float y = depth + (float)Math.Sin(cycle * 1.7) * 13;
+        PointF strikeOrigin = new PointF(x, y);
         float direction = Math.Cos(cycle) >= 0 ? 1 : -1;
         float tail = (float)Math.Sin(time * 10 + offset) * 5;
         if (sharkProgress >= 0)
@@ -431,20 +440,68 @@ internal sealed class FishbowlClock : Button
         float bodyHeight = style == 1 ? 29 : style == 2 ? 34 : 42;
         int alpha = 255;
         float rotation = 0;
-        bool dying = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Floats;
+        float squash = 0;
+        bool maskedStrike = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.MaskedDiver;
+        bool dying = progress >= 0 && leaving &&
+            (clockOutAnimation == ClockOutAnimation.Floats || (maskedStrike && progress >= MaskedDiverImpact));
         bool eaten = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Eaten;
+        bool hookedByCane = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.CandyCane;
+        bool hitByPresent = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Present;
         if (progress >= 0)
         {
-            if (dying)
+            if (hookedByCane)
             {
-                float roll = Math.Min(1, progress / 0.3f);
-                float floatUp = Math.Min(1, progress / 0.7f);
+                float drop = Math.Min(1, progress / 0.36f);
+                float lift = Math.Max(0, Math.Min(1, (progress - 0.44f) / 0.49f));
+                float rise = lift * lift * (3 - 2 * lift);
+                x += (400 - x) * Math.Min(1, rise * 3);
+                y += (-60 - y) * rise;
+                rotation = -16 * direction * Math.Min(1, rise * 5);
+                tail = (float)Math.Sin(progress * 66 + offset) * 5 * (1 - rise);
+                double angle = rotation * Math.PI / 180;
+                float mouthX = x + size * (float)(direction * 27 * Math.Cos(angle) + 6 * Math.Sin(angle));
+                float mouthY = y + size * (float)(direction * 27 * Math.Sin(angle) - 6 * Math.Cos(angle));
+                DrawCandyCane(canvas, 400 + (mouthX - 400) * drop, -18 + (mouthY + 18) * drop * drop, direction);
+            }
+            else if (hitByPresent)
+            {
+                const float contact = 0.43f;
+                const float impact = 0.63f;
+                float drop = Math.Min(1, progress / contact);
+                float plunge = Math.Max(0, Math.Min(1, (progress - contact) / (impact - contact)));
+                squash = Math.Max(0, Math.Min(1, (progress - impact) / 0.07f));
+                float halfHeight = bodyHeight * size / 2;
+                float landingX = 400 + (x - 400) * 0.72f;
+                float offsetFromCenter = (landingX - 400) / 152;
+                float floorY = 478 - 30 * offsetFromCenter * offsetFromCenter;
+                float squashedHalfHeight = halfHeight * (1 - 0.82f * squash);
+                x += (landingX - x) * plunge;
+                y += (floorY - halfHeight - y) * plunge + (halfHeight - squashedHalfHeight);
+                float bottom = y - squashedHalfHeight;
+                float giftFade = Math.Max(0, (progress - 0.82f) / 0.18f);
+                DrawFallingPresent(canvas, x, -18 + (bottom + 18) * drop * drop,
+                    (int)(255 * (1 - giftFade)));
+                float splatterAge = (progress - impact) / 0.19f;
+                if (splatterAge >= 0 && splatterAge < 1)
+                    DrawPresentSplatter(canvas, bowl, x, floorY, splatterAge);
+                tail = (float)Math.Sin(progress * 73 + offset) * 5 * (1 - squash);
+                float fade = Math.Max(0, Math.Min(1, (progress - 0.74f) / 0.22f));
+                alpha = (int)(255 * (1 - fade));
+                if (alpha == 0) return;
+            }
+            else if (dying || maskedStrike)
+            {
+                if (maskedStrike) DrawMaskedDiver(canvas, bowl, x, y, progress);
+                float deathProgress = maskedStrike
+                    ? Math.Max(0, (progress - MaskedDiverImpact) / (1 - MaskedDiverImpact)) : progress;
+                float roll = Math.Min(1, deathProgress / 0.3f);
+                float floatUp = Math.Min(1, deathProgress / 0.7f);
                 floatUp = floatUp * floatUp * (3 - 2 * floatUp);
                 y += (227 - y) * floatUp;
                 x += 18 * direction * floatUp;
                 rotation = 180 * direction * roll;
                 tail *= 1 - roll;
-                float fade = Math.Max(0, (progress - 0.75f) / 0.25f);
+                float fade = Math.Max(0, (deathProgress - 0.75f) / 0.25f);
                 alpha = (int)(255 * (1 - fade));
             }
             else if (eaten)
@@ -510,11 +567,11 @@ internal sealed class FishbowlClock : Button
             }
         }
         GraphicsState transform = canvas.Save();
-        if (progress < 0 || dying || eaten || (!leaving && progress * 4.5f >= (index == supervisorFish ? 2.6f : 1.15f)))
+        if (progress < 0 || dying || maskedStrike || eaten || hitByPresent || (!leaving && progress * 4.5f >= (index == supervisorFish ? 2.6f : 1.15f)))
             canvas.SetClip(bowl, CombineMode.Intersect);
         canvas.TranslateTransform(x, y);
         canvas.RotateTransform(rotation);
-        canvas.ScaleTransform(direction * size, size);
+        canvas.ScaleTransform(direction * size * (1 + 0.18f * squash), size * (1 - 0.82f * squash));
 
         using (var fin = new SolidBrush(Color.FromArgb(alpha, FishMarkings[color])))
         using (var body = new SolidBrush(Color.FromArgb(alpha, FishColors[color])))
@@ -544,7 +601,7 @@ internal sealed class FishbowlClock : Button
                 canvas.FillEllipse(fin, -3, 3, 7, 7);
                 canvas.FillEllipse(fin, 6, -11, 5, 5);
             }
-            if (dying)
+            if (dying || squash > 0)
             {
                 using (var closedEye = new Pen(dark.Color, 2))
                 {
@@ -569,6 +626,153 @@ internal sealed class FishbowlClock : Button
         if (index == supervisorFish) DrawCrown(canvas, bodyHeight, alpha);
         else if (dressed) DrawCostume(canvas, bodyHeight, alpha);
         canvas.Restore(transform);
+
+        if (maskedStrike)
+        {
+            float mistAge = (progress - MaskedDiverImpact) / 0.24f;
+            if (mistAge >= 0 && mistAge < 1)
+                DrawStrikeMist(canvas, bowl, strikeOrigin, mistAge);
+        }
+    }
+
+    private static void DrawStrikeMist(Graphics canvas, GraphicsPath bowl, PointF origin, float age)
+    {
+        GraphicsState clipped = canvas.Save();
+        canvas.SetClip(bowl, CombineMode.Intersect);
+        float spread = (float)Math.Sqrt(age);
+        float fade = 1 - age * age;
+        using (var cloud = new SolidBrush(Color.FromArgb((int)(76 * fade), 223, 28, 48)))
+        using (var mist = new SolidBrush(Color.FromArgb((int)(208 * fade), 247, 51, 70)))
+        {
+            float width = 21 + 49 * spread;
+            float height = 12 + 20 * spread;
+            canvas.FillEllipse(cloud, origin.X - width / 2, origin.Y - 9 - 17 * spread, width, height);
+            for (int particle = 0; particle < 9; particle++)
+            {
+                float x = origin.X + (particle - 4) * (3 + 7 * spread);
+                float y = origin.Y - 4 - (13 + particle % 4 * 10) * spread;
+                float diameter = 4 + particle % 3 * 2 + 2 * spread;
+                canvas.FillEllipse(mist, x - diameter / 2, y - diameter / 2, diameter, diameter);
+            }
+        }
+        canvas.Restore(clipped);
+    }
+
+    private static void DrawCandyCane(Graphics canvas, float x, float y, float direction)
+    {
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, y);
+        canvas.ScaleTransform(-direction, 1);
+        using (var shape = new GraphicsPath())
+        using (var outline = new Pen(Color.FromArgb(98, 33, 57), 20) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var candy = new Pen(Color.FromArgb(255, 247, 225), 16) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var stripes = new Pen(Color.FromArgb(223, 44, 68), 16) { DashPattern = new[] { 0.9f, 0.72f }, DashOffset = 0.4f })
+        {
+            shape.AddLine(-39, -137, -39, -10);
+            shape.AddBezier(-39, -10, -39, 24, 0, 24, 0, 0);
+            canvas.DrawPath(outline, shape);
+            canvas.DrawPath(candy, shape);
+            canvas.DrawPath(stripes, shape);
+        }
+        canvas.Restore(position);
+    }
+
+    private static void DrawFallingPresent(Graphics canvas, float x, float bottom, int alpha)
+    {
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, bottom);
+        using (var shadow = new SolidBrush(Color.FromArgb(alpha, 109, 24, 49)))
+        using (var paper = new SolidBrush(Color.FromArgb(alpha, 191, 43, 68)))
+        using (var lid = new SolidBrush(Color.FromArgb(alpha, 235, 83, 99)))
+        using (var ribbon = new SolidBrush(Color.FromArgb(alpha, 255, 218, 123)))
+        using (var bow = new Pen(ribbon.Color, 5) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            canvas.FillRectangle(shadow, -43, -51, 86, 51);
+            canvas.FillRectangle(paper, -43, -51, 75, 47);
+            canvas.FillRectangle(lid, -47, -64, 94, 16);
+            canvas.FillRectangle(ribbon, -7, -64, 14, 64);
+            canvas.DrawBezier(bow, 0, -65, -39, -68, -26, -94, 0, -65);
+            canvas.DrawBezier(bow, 0, -65, 39, -68, 26, -94, 0, -65);
+            canvas.FillEllipse(ribbon, -6, -70, 12, 10);
+        }
+
+        canvas.Restore(position);
+    }
+
+    private static void DrawPresentSplatter(Graphics canvas, GraphicsPath bowl, float x, float floorY, float age)
+    {
+        GraphicsState clipped = canvas.Save();
+        canvas.SetClip(bowl, CombineMode.Intersect);
+        int alpha = (int)(235 * (1 - age));
+        using (var blood = new SolidBrush(Color.FromArgb(alpha, 224, 37, 61)))
+        using (var streak = new Pen(blood.Color, 2.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (int drop = 0; drop < 3; drop++)
+                {
+                    float dropX = x + side * (31 + (28 + drop * 10) * age);
+                    float dropY = floorY - 7 - (55 + drop * 20) * age + 55 * age * age;
+                    float size = 3 + drop;
+                    canvas.DrawLine(streak, dropX - side * 5, dropY + 4, dropX, dropY);
+                    canvas.FillEllipse(blood, dropX - size / 2, dropY - size / 2, size, size);
+                }
+            }
+        }
+        canvas.Restore(clipped);
+    }
+
+    private static void DrawMaskedDiver(Graphics canvas, GraphicsPath bowl, float preyX, float preyY, float progress)
+    {
+        float direction = preyX < 400 ? 1 : -1;
+        float entryX = direction > 0 ? 100 : 700;
+        float strikeX = preyX - direction * 82;
+        float approach = Math.Min(1, progress / 0.39f);
+        float retreat = Math.Max(0, (progress - 0.59f) / 0.41f);
+        float x = entryX + (strikeX - entryX) * (1 - (1 - approach) * (1 - approach));
+        x += (entryX - strikeX) * retreat;
+        float y = preyY - 17 * (1 - approach) - 48 * retreat;
+        float turn = Math.Max(0, Math.Min(1, (progress - 0.54f) / 0.10f));
+        float facing = direction * (float)Math.Cos(Math.PI * turn);
+        float reach = Math.Max(0, 1 - Math.Abs(progress - MaskedDiverImpact) / 0.085f);
+        float handX = 36 + 19 * reach;
+        float kick = 6 * (float)Math.Sin(progress * 72);
+        int alpha = (int)(255 * (1 - Math.Max(0, (progress - 0.68f) / 0.32f)));
+
+        GraphicsState position = canvas.Save();
+        canvas.SetClip(bowl, CombineMode.Intersect);
+        canvas.TranslateTransform(x, y);
+        canvas.ScaleTransform(Math.Abs(facing) < 0.12f ? direction * 0.12f : facing, 1);
+        using (var suit = new SolidBrush(Color.FromArgb(alpha, 64, 51, 76)))
+        using (var hood = new SolidBrush(Color.FromArgb(alpha, 37, 32, 47)))
+        using (var mask = new SolidBrush(Color.FromArgb(alpha, 229, 223, 191)))
+        using (var trim = new Pen(Color.FromArgb(alpha, 170, 94, 64), 2))
+        using (var blade = new SolidBrush(Color.FromArgb(alpha, 199, 224, 230)))
+        using (var arm = new Pen(suit.Color, 9) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            canvas.DrawLine(arm, -11, 8, -37, 5 + kick);
+            canvas.DrawLine(arm, -13, 15, -39, 19 - kick);
+            canvas.FillPolygon(hood, new[] { new PointF(-35, 1 + kick), new PointF(-56, -7 + kick), new PointF(-52, 8 + kick) });
+            canvas.FillPolygon(hood, new[] { new PointF(-37, 16 - kick), new PointF(-56, 13 - kick), new PointF(-49, 26 - kick) });
+            canvas.FillEllipse(suit, -30, -9, 45, 30);
+            canvas.DrawLine(trim, -23, 1, -10, -4);
+            canvas.FillEllipse(hood, 3, -25, 40, 39);
+            canvas.FillEllipse(mask, 17, -22, 28, 35);
+            canvas.FillEllipse(hood, 22, -12, 8, 5);
+            canvas.FillEllipse(hood, 34, -12, 7, 5);
+            canvas.DrawLines(trim, new[] { new PointF(27, -18), new PointF(31, -15), new PointF(35, -18) });
+            for (int hole = 0; hole < 3; hole++)
+                canvas.FillEllipse(hood, 25 + 5 * hole, 0, 2.5f, 2.5f);
+            canvas.FillEllipse(hood, 30, 5, 2.5f, 2.5f);
+            canvas.DrawLines(arm, new[] { new PointF(0, 8), new PointF(17, 17 - 9 * reach), new PointF(handX, 6) });
+            canvas.FillRectangle(hood, handX - 3, 2, 10, 8);
+            canvas.FillPolygon(blade, new[]
+            {
+                new PointF(handX + 6, 1), new PointF(handX + 27, 4),
+                new PointF(handX + 17, 9), new PointF(handX + 6, 9)
+            });
+        }
+        canvas.Restore(position);
     }
 
     private static void DrawShark(Graphics canvas, GraphicsPath bowl, float preyX, float preyY, float progress)
