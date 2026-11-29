@@ -106,7 +106,8 @@ internal sealed class FishbowlClock : Button
 
     public void SetDate(DateTime localDate)
     {
-        Season nextSeason = (Season)((localDate.Month % 12) / 3);
+        Season nextSeason = localDate.Month == 11 && localDate.Day >= 28
+            ? Season.Winter : (Season)((localDate.Month % 12) / 3);
         if (nextSeason != season) costumes.Clear();
         season = nextSeason;
     }

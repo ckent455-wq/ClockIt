@@ -14,7 +14,7 @@ To remove a former employee, select their name in the supervisor panel and choos
 
 To email the PDF report, open **Payroll email** and configure the Gmail sender, Google app password, and payroll recipient. You can test delivery with an attachment-free message before sending the real report.
 
-The large punch buttons and built-in keyboards support tablet use. After ten seconds of inactivity, the live clock and fishbowl appear. The bowl shows one fish per clocked-in person and switches between Christmas, spring flowers, summer beach, and fall leaves and pumpkins based on the month. Tap the screen to return to the PIN pad.
+The large punch buttons and built-in keyboards support tablet use. After ten seconds of inactivity, the live clock and fishbowl appear. The bowl shows one fish per clocked-in person and switches between Christmas, spring flowers, summer beach, and fall leaves and pumpkins. The Christmas bowl appears from November 28 through the end of February. Tap the screen to return to the PIN pad.
 
 ## Update ClockIt!
 
