@@ -20,8 +20,8 @@ using System.Xml.Serialization;
 
 [assembly: AssemblyTitle("ClockIt!")]
 [assembly: AssemblyProduct("ClockIt!")]
-[assembly: AssemblyVersion("1.0.20.0")]
-[assembly: AssemblyFileVersion("1.0.20.0")]
+[assembly: AssemblyVersion("1.0.21.0")]
+[assembly: AssemblyFileVersion("1.0.21.0")]
 
 public class Employee
 {
@@ -1297,7 +1297,6 @@ internal sealed class TimeClock : Form, IMessageFilter
             var scheduleFields = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Enabled = automatic.Checked };
             var scheduleDay = new ComboBox { AccessibleName = "Payroll send day", DropDownStyle = ComboBoxStyle.DropDownList, Width = 145 };
             scheduleDay.Items.AddRange(Enum.GetValues(typeof(DayOfWeek)).Cast<object>().ToArray());
-            scheduleDay.SelectedItem = previous == null ? DayOfWeek.Monday : previous.ScheduleDay;
             var scheduleTime = new DateTimePicker
             {
                 AccessibleName = "Payroll send time", Format = DateTimePickerFormat.Custom, CustomFormat = "h:mm tt",
@@ -1308,11 +1307,16 @@ internal sealed class TimeClock : Form, IMessageFilter
             scheduleFields.Controls.Add(scheduleTime);
             automatic.CheckedChanged += (source, args) => scheduleFields.Enabled = automatic.Checked;
             schedulePanel.Controls.Add(scheduleFields, 0, 1);
-            schedulePanel.Controls.Add(new Label
+            var scheduleSummary = new Label { Dock = DockStyle.Fill, ForeColor = Muted };
+            scheduleDay.SelectedIndexChanged += (source, args) =>
             {
-                Dock = DockStyle.Fill, ForeColor = Muted,
-                Text = "Uses this PC’s local time and sends the previous Monday–Sunday report while ClockIt! is running."
-            }, 0, 2);
+                scheduleSummary.Text = (Equals(scheduleDay.SelectedItem, DayOfWeek.Sunday)
+                    ? "Sends the payroll week ending that Sunday."
+                    : "Sends the last completed Monday–Sunday week.") +
+                    " Uses this PC’s local time while ClockIt! is running.";
+            };
+            scheduleDay.SelectedItem = previous == null ? DayOfWeek.Monday : previous.ScheduleDay;
+            schedulePanel.Controls.Add(scheduleSummary, 0, 2);
             schedulePanel.Controls.Add(new Label
             {
                 Dock = DockStyle.Fill, ForeColor = Muted, AutoEllipsis = true,
@@ -1425,7 +1429,9 @@ internal sealed class TimeClock : Form, IMessageFilter
         int daysSinceSendDay = ((int)localNow.DayOfWeek - (int)settings.ScheduleDay + 7) % 7;
         DateTime due = localNow.Date.AddDays(-daysSinceSendDay).AddMinutes(settings.ScheduleMinute);
         if (due > localNow) due = due.AddDays(-7);
-        return due < settings.ScheduleStarts ? (DateTime?)null : StartOfWeek(due).AddDays(-7);
+        if (due < settings.ScheduleStarts) return null;
+        DateTime weekStarting = StartOfWeek(due);
+        return due.DayOfWeek == DayOfWeek.Sunday ? weekStarting : weekStarting.AddDays(-7);
     }
 
     private void ReadPayrollDelivery()

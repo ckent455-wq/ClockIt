@@ -12,7 +12,7 @@ internal sealed class FishbowlClock : Button
     private static readonly Color DeepBlue = Color.FromArgb(10, 30, 45);
     private enum Season { Winter, Spring, Summer, Fall }
     private enum ClockOutAnimation { Caught, Floats, Eaten, CandyCane, Present, MaskedDiver }
-    private enum ElfAnimation { Briefcase, SnowmanMixUp, Stumble, RunawayPresent, SledWipeout }
+    private enum ElfAnimation { Briefcase, SnowmanMixUp, RunawayPresent, SledWipeout, BlastOff, FeedFish, Stumble }
     private const float MaskedDiverImpact = 0.47f;
     private const float WinterArrivalDuration = 6.8f;
     private const float WinterGiftRelease = 1.42f;
@@ -26,6 +26,11 @@ internal sealed class FishbowlClock : Button
     private const float SnowmanMixUpDuration = 10.6f;
     private const float RunawayPresentDuration = 7.1f;
     private const float SledWipeoutDuration = 7.4f;
+    private const float ElfFeedingDuration = 9.7f;
+    private const float ElfBlastOffDuration = 5.2f;
+    private const float ElfBlastOffLaunch = 3.04f;
+    private const float ElfFirstToss = 2.24f;
+    private const float ElfServingTime = 1.55f;
     private const float SnowmanX = 455;
     private const float SnowmanFloor = 474;
     private static readonly PointF[] StaggerSteps =
@@ -86,7 +91,9 @@ internal sealed class FishbowlClock : Button
     private float transitionStart;
     private readonly SoundPlayer sharkCue;
     private readonly SoundPlayer sleighCue;
-    private SoundPlayer activePunchCue;
+    private readonly SoundPlayer elfBlastCue;
+    private SoundPlayer activeCue;
+    private float lastElfBlastCue = -1;
 
     public void SetFish(IEnumerable<int> employeeIndices)
     {
@@ -100,7 +107,7 @@ internal sealed class FishbowlClock : Button
 
     public void BeginPunchAnimation(int employeeIndex, bool isLeaving)
     {
-        StopPunchCue();
+        StopCue();
 
         transitionFish = employeeIndex;
         leaving = isLeaving;
@@ -115,9 +122,9 @@ internal sealed class FishbowlClock : Button
         transitionStart = (float)swimming.Elapsed.TotalSeconds;
         transition.Restart();
         if (leaving && clockOutAnimation == ClockOutAnimation.Eaten)
-            PlayPunchCue(sharkCue);
+            PlayCue(sharkCue);
         else if (IsWinterArrival(employeeIndex, isLeaving))
-            PlayPunchCue(sleighCue);
+            PlayCue(sleighCue);
         Invalidate();
     }
 
@@ -126,12 +133,12 @@ internal sealed class FishbowlClock : Button
         return !isLeaving && employeeIndex >= 0 && season == Season.Winter;
     }
 
-    private void PlayPunchCue(SoundPlayer cue)
+    private void PlayCue(SoundPlayer cue)
     {
         try
         {
             cue.Play();
-            activePunchCue = cue;
+            activeCue = cue;
         }
         catch (InvalidOperationException error)
         {
@@ -143,11 +150,20 @@ internal sealed class FishbowlClock : Button
         }
     }
 
-    private void StopPunchCue()
+    private void StopCue()
     {
-        if (activePunchCue == null) return;
-        activePunchCue.Stop();
-        activePunchCue = null;
+        if (activeCue == null) return;
+        activeCue.Stop();
+        activeCue = null;
+    }
+
+    private void PlayElfBlastCueIfDue(float time)
+    {
+        if (season != Season.Winter || elfAnimation != ElfAnimation.BlastOff || nextElfWalk == lastElfBlastCue) return;
+        float sinceLaunch = time - nextElfWalk - ElfBlastOffLaunch;
+        if (sinceLaunch < 0 || sinceLaunch >= 0.25f) return;
+        lastElfBlastCue = nextElfWalk;
+        PlayCue(elfBlastCue);
     }
 
     private Season season;
@@ -173,8 +189,13 @@ internal sealed class FishbowlClock : Button
         var assembly = typeof(FishbowlClock).Assembly;
         sharkCue = new SoundPlayer(assembly.GetManifestResourceStream("SharkCue.wav"));
         sleighCue = new SoundPlayer(assembly.GetManifestResourceStream("SleighBells.wav"));
+        elfBlastCue = new SoundPlayer(assembly.GetManifestResourceStream("ElfBlastCue.wav"));
         DoubleBuffered = true;
-        animation.Tick += (sender, args) => Invalidate();
+        animation.Tick += (sender, args) =>
+        {
+            PlayElfBlastCueIfDue((float)swimming.Elapsed.TotalSeconds);
+            Invalidate();
+        };
     }
 
     protected override void OnVisibleChanged(EventArgs args)
@@ -191,7 +212,7 @@ internal sealed class FishbowlClock : Button
             animation.Stop();
             swimming.Stop();
             transition.Reset();
-            StopPunchCue();
+            StopCue();
             transitionFish = -1;
         }
     }
@@ -208,11 +229,13 @@ internal sealed class FishbowlClock : Button
         if (disposing)
         {
             animation.Dispose();
-            StopPunchCue();
+            StopCue();
             sharkCue.Stream.Dispose();
             sleighCue.Stream.Dispose();
+            elfBlastCue.Stream.Dispose();
             sharkCue.Dispose();
             sleighCue.Dispose();
+            elfBlastCue.Dispose();
         }
     }
 
@@ -243,6 +266,13 @@ internal sealed class FishbowlClock : Button
 
     private void DrawBowl(Graphics canvas, float time)
     {
+        bool caught = leaving && clockOutAnimation == ClockOutAnimation.Caught;
+        bool supervisorArrival = !leaving && transitionFish >= 0 && transitionFish == supervisorFish;
+        bool winterArrival = IsWinterArrival(transitionFish, leaving);
+        float transitionDuration = caught ? 6f : winterArrival ? WinterArrivalDuration : 4.5f;
+        float elapsed = (float)transition.Elapsed.TotalSeconds;
+        bool animating = transitionFish >= 0 && transition.IsRunning && elapsed < transitionDuration;
+        bool canFeed = !animating && fish.Length > 0;
         using (var bowl = new GraphicsPath())
         {
             bowl.AddBezier(215, 151, 211, 177, 147, 239, 147, 326);
@@ -268,19 +298,15 @@ internal sealed class FishbowlClock : Button
             }
 
             DrawBowlFloor(canvas, time, season);
-            if (season == Season.Winter) DrawWinterElf(canvas, time);
             DrawBubbles(canvas, time);
             canvas.Restore(clipped);
+            if (season == Season.Winter) DrawWinterElf(canvas, bowl, time, canFeed);
 
-            bool caught = leaving && clockOutAnimation == ClockOutAnimation.Caught;
-            bool supervisorArrival = !leaving && transitionFish >= 0 && transitionFish == supervisorFish;
-            bool winterArrival = IsWinterArrival(transitionFish, leaving);
-            float transitionDuration = caught ? 6f : winterArrival ? WinterArrivalDuration : 4.5f;
-            float elapsed = (float)transition.Elapsed.TotalSeconds;
-            bool animating = transitionFish >= 0 && transition.IsRunning && elapsed < transitionDuration;
             bool fishing = animating && caught;
             float sharkProgress = animating && leaving && clockOutAnimation == ClockOutAnimation.Eaten
                 ? elapsed / transitionDuration : -1;
+            float feedingElapsed = canFeed && season == Season.Winter && elfAnimation == ElfAnimation.FeedFish
+                ? time - nextElfWalk : -1;
             if (fishing && season == Season.Winter)
                 DrawIce(canvas, bowl);
             int count = fish.Length + (animating && leaving ? 1 : 0);
@@ -288,7 +314,7 @@ internal sealed class FishbowlClock : Button
             foreach (int index in fish)
             {
                 if (animating && !leaving && index == transitionFish) continue;
-                DrawFish(canvas, bowl, time, scale, index, -1, false, sharkProgress);
+                DrawFish(canvas, bowl, time, scale, index, -1, false, sharkProgress, feedingElapsed);
             }
             if (animating && winterArrival)
             {
@@ -371,7 +397,7 @@ internal sealed class FishbowlClock : Button
         }
     }
 
-    private void DrawWinterElf(Graphics canvas, float time)
+    private void DrawWinterElf(Graphics canvas, GraphicsPath bowl, float time, bool canFeed)
     {
         float duration;
         switch (elfAnimation)
@@ -380,11 +406,13 @@ internal sealed class FishbowlClock : Button
             case ElfAnimation.Stumble: duration = ElfStumbleDuration; break;
             case ElfAnimation.RunawayPresent: duration = RunawayPresentDuration; break;
             case ElfAnimation.SledWipeout: duration = SledWipeoutDuration; break;
+            case ElfAnimation.BlastOff: duration = ElfBlastOffDuration; break;
+            case ElfAnimation.FeedFish: duration = ElfFeedingDuration; break;
             default: duration = ElfWalkDuration; break;
         }
         if (nextElfWalk < 0 || time >= nextElfWalk + duration)
         {
-            nextElfWalk = time + sceneryRandom.Next(14 * 60, 16 * 60 + 1);
+            nextElfWalk = time + sceneryRandom.Next(11 * 60, 13 * 60 + 1);
             elfWalksRight = sceneryRandom.Next(2) == 0;
             elfAnimation = null;
         }
@@ -393,13 +421,21 @@ internal sealed class FishbowlClock : Button
         if (elapsed < 0) return;
         if (!elfAnimation.HasValue)
         {
-            elfAnimation = elfNightHours ? (ElfAnimation)((int)ElfAnimation.Stumble + sceneryRandom.Next(3))
-                : sceneryRandom.Next(2) == 0 ? ElfAnimation.Briefcase : ElfAnimation.SnowmanMixUp;
+            int availableCount = (int)ElfAnimation.Stumble + (elfNightHours ? 1 : 0) - (canFeed ? 0 : 1);
+            int pick = sceneryRandom.Next(availableCount);
+            if (!canFeed && pick >= (int)ElfAnimation.FeedFish) pick++;
+            elfAnimation = (ElfAnimation)pick;
         }
         bool snowmanMixUp = elfAnimation == ElfAnimation.SnowmanMixUp;
         bool stumbling = elfAnimation == ElfAnimation.Stumble;
         bool runawayPresent = elfAnimation == ElfAnimation.RunawayPresent;
         bool sledWipeout = elfAnimation == ElfAnimation.SledWipeout;
+        bool blastOff = elfAnimation == ElfAnimation.BlastOff;
+        bool feeding = elfAnimation == ElfAnimation.FeedFish;
+        if (feeding && !canFeed) return;
+        bool launching = blastOff && elapsed >= ElfBlastOffLaunch;
+        GraphicsState elfLayer = canvas.Save();
+        if (!launching) canvas.SetClip(bowl, CombineMode.Intersect);
         float pauseAge = elapsed - ElfCrossingTime / 2;
         bool waving = !stumbling && pauseAge >= 0 && pauseAge < ElfWaveTime;
         float walkingTime = elapsed - Math.Max(0, Math.Min(ElfWaveTime, pauseAge));
@@ -436,6 +472,7 @@ internal sealed class FishbowlClock : Button
         bool wearingHat = true;
         bool surprised = false;
         float sledSeat = 0;
+        float toss = 0;
         if (snowmanMixUp)
         {
             float arrive = Unit(elapsed / 2.28f);
@@ -490,11 +527,48 @@ internal sealed class FishbowlClock : Button
             fade = Unit(elapsed / 0.45f) * (1 - Unit((elapsed - 6.65f) / 0.75f));
             DrawSledWipeoutProps(canvas, elapsed, crash, x, floorY, tumble);
         }
+        else if (feeding)
+        {
+            float arrive = Unit(elapsed / 1.95f);
+            float leave = Unit((elapsed - 7.05f) / 2.65f);
+            x = 224 + 108 * arrive + 239 * leave;
+            float floorOffset = (x - 400) / 180;
+            floorY = 453 + 23 * (1 - floorOffset * floorOffset);
+            step = arrive < 1 || leave > 0 ? 7 * (float)Math.Sin(elapsed * 14) : 0;
+            bob = Math.Abs(step) * 0.3f;
+            fade = Unit(elapsed / 0.4f) * (1 - Unit((elapsed - 9.18f) / 0.52f));
+            waving = false;
+            int serving;
+            float servingAge;
+            if (TryGetElfServing(elapsed, out serving, out servingAge))
+            {
+                toss = 1 - Unit(servingAge / 0.40f);
+                DrawElfCandyToss(canvas, x + 22, floorY - 49, serving, servingAge);
+            }
+        }
+        else if (blastOff)
+        {
+            float arrive = Unit(elapsed / 2.25f);
+            float brace = Unit((elapsed - 2.48f) / (ElfBlastOffLaunch - 2.48f));
+            float ignition = elapsed - ElfBlastOffLaunch;
+            float thrust = Unit(ignition / 0.9f);
+            float rise = thrust * (1.42f - 0.42f * thrust);
+            x = 224 + 176 * arrive + 43 * rise;
+            float edgeOfFloor = 1 - arrive;
+            floorY = 476 - 23 * edgeOfFloor * edgeOfFloor - 606 * rise;
+            step = arrive < 1 ? 8 * (float)Math.Sin(elapsed * 15) : launching ? 9 * (1 - thrust) : 0;
+            bob = Math.Abs(step) * 0.25f - 8 * brace * (1 - thrust);
+            lean = -13 * brace + 78 * thrust;
+            fade = Unit(elapsed / 0.42f);
+            waving = false;
+            surprised = launching;
+            if (launching) DrawElfBlastCloud(canvas, bowl, ignition);
+        }
         int alpha = (int)(255 * fade);
 
         GraphicsState position = canvas.Save();
         canvas.TranslateTransform(x, floorY);
-        canvas.ScaleTransform(snowmanMixUp || runawayPresent || sledWipeout || waving || elfWalksRight ? 1 : -1, 1);
+        canvas.ScaleTransform(snowmanMixUp || runawayPresent || sledWipeout || feeding || blastOff || waving || elfWalksRight ? 1 : -1, 1);
         using (var shadow = new SolidBrush(Color.FromArgb(alpha / 3, 28, 48, 74)))
         using (var coat = new SolidBrush(Color.FromArgb(alpha, 36, 155, 107)))
         using (var skin = new SolidBrush(Color.FromArgb(alpha, 251, 194, 144)))
@@ -576,6 +650,18 @@ internal sealed class FishbowlClock : Button
                 canvas.DrawLine(sleeve, 8, -28, 13 + reach, handY);
                 canvas.FillEllipse(skin, 11 + reach, handY - 2, 6, 6);
             }
+            else if (feeding)
+            {
+                float handX = 10 + 12 * toss;
+                float handY = -20 - 28 * toss;
+                canvas.DrawLines(sleeve, new[] { new PointF(8, -28), new PointF(15, -24 - 10 * toss), new PointF(handX, handY) });
+                canvas.FillEllipse(skin, handX - 3, handY - 3, 6, 6);
+            }
+            else if (launching)
+            {
+                canvas.DrawLine(sleeve, 7, -28, 23, -38);
+                canvas.FillEllipse(skin, 21, -42, 7, 7);
+            }
             else
             {
                 canvas.DrawLine(sleeve, 8, -28, 10 - step, -20);
@@ -588,6 +674,75 @@ internal sealed class FishbowlClock : Button
             }
         }
         canvas.Restore(position);
+        canvas.Restore(elfLayer);
+    }
+
+    private static void DrawElfBlastCloud(Graphics canvas, GraphicsPath bowl, float age)
+    {
+        if (age >= 1.65f) return;
+        GraphicsState clipped = canvas.Save();
+        canvas.SetClip(bowl, CombineMode.Intersect);
+        float spread = Unit(age / 0.65f);
+        int alpha = (int)(215 * (1 - Unit(age / 1.65f)));
+        using (var shadow = new SolidBrush(Color.FromArgb(alpha, 77, 134, 73)))
+        using (var cloud = new SolidBrush(Color.FromArgb(alpha, 153, 216, 102)))
+        {
+            for (int puff = 0; puff < 7; puff++)
+            {
+                float x = 389 + (puff - 3) * (6 + 13 * spread);
+                float y = 459 - (9 + 7 * (puff % 3)) * spread;
+                float diameter = 12 + puff % 3 * 6 + 15 * spread;
+                canvas.FillEllipse(shadow, x - diameter / 2, y - diameter / 2, diameter, diameter);
+                canvas.FillEllipse(cloud, x - diameter / 2 + 3, y - diameter / 2 - 4, diameter - 5, diameter - 5);
+            }
+        }
+        canvas.Restore(clipped);
+    }
+
+    private static bool TryGetElfServing(float elapsed, out int serving, out float age)
+    {
+        float sinceFirstToss = elapsed - ElfFirstToss;
+        serving = (int)(Math.Max(0, sinceFirstToss) / ElfServingTime);
+        age = sinceFirstToss - serving * ElfServingTime;
+        return sinceFirstToss >= 0 && serving < 3;
+    }
+
+    private static PointF ElfServingSpot(int serving)
+    {
+        return new PointF(364 + 53 * serving, 316 - 16 * (serving % 2));
+    }
+
+    private static void DrawElfCandyToss(Graphics canvas, float startX, float startY, int serving, float age)
+    {
+        PointF target = ElfServingSpot(serving);
+        float flight = Unit(age / 0.78f);
+        float eaten = Unit((age - 0.78f) / 0.18f);
+        if (eaten < 1)
+        {
+            float x = startX + (target.X - startX) * flight;
+            float y = startY + (target.Y - startY) * flight - 38 * (float)Math.Sin(flight * Math.PI);
+            float scale = 0.19f * (1 - eaten);
+            GraphicsState position = canvas.Save();
+            canvas.TranslateTransform(x, y);
+            canvas.RotateTransform(-40 + 195 * flight);
+            canvas.ScaleTransform(scale, scale);
+            DrawCandyCane(canvas, -18, 55, -1);
+            canvas.Restore(position);
+        }
+
+        if (age >= 0.78f && age < 1.17f)
+        {
+            float fizz = Unit((age - 0.78f) / 0.39f);
+            using (var bubbles = new Pen(Color.FromArgb((int)(185 * (1 - fizz)), 239, 251, 255), 1.5f))
+            {
+                for (int bubble = 0; bubble < 3; bubble++)
+                {
+                    float x = target.X + (bubble - 1) * (4 + 8 * fizz);
+                    float y = target.Y - 22 * fizz - 4 * bubble;
+                    canvas.DrawEllipse(bubbles, x - 2, y - 2, 4 + bubble, 4 + bubble);
+                }
+            }
+        }
     }
 
     private static void DrawRunawayGift(Graphics canvas, float seconds, float elfX, float elfY)
@@ -930,7 +1085,7 @@ internal sealed class FishbowlClock : Button
     }
 
     private void DrawFish(Graphics canvas, GraphicsPath bowl, float time, float scale, int index, float progress, bool leaving,
-        float sharkProgress = -1)
+        float sharkProgress = -1, float feedingElapsed = -1)
     {
         int style = index % 3;
         int color = index % FishColors.Length;
@@ -956,6 +1111,18 @@ internal sealed class FishbowlClock : Button
             x += (refugeX - x) * panic;
             y += (refugeY - y) * panic;
             tail += (float)Math.Sin(time * 39 + offset) * 8 * panic;
+        }
+        int serving;
+        float servingAge;
+        if (TryGetElfServing(feedingElapsed, out serving, out servingAge) && index == fish[serving % fish.Length])
+        {
+            PointF target = ElfServingSpot(serving);
+            float approach = Unit(servingAge / 0.74f);
+            float recover = Unit((servingAge - 0.97f) / (ElfServingTime - 0.97f));
+            float focus = approach * approach * (3 - 2 * approach) * (1 - recover * recover * (3 - 2 * recover));
+            x += (target.X - direction * 29 * size - x) * focus;
+            y += (target.Y - y) * focus;
+            tail += (float)Math.Sin(time * 21 + offset) * 5 * focus;
         }
         float bodyHeight = style == 1 ? 29 : style == 2 ? 34 : 42;
         int alpha = 255;
