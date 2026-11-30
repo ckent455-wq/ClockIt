@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
-using System.IO;
 using System.Media;
 using System.Windows.Forms;
 
@@ -13,7 +12,28 @@ internal sealed class FishbowlClock : Button
     private static readonly Color DeepBlue = Color.FromArgb(10, 30, 45);
     private enum Season { Winter, Spring, Summer, Fall }
     private enum ClockOutAnimation { Caught, Floats, Eaten, CandyCane, Present, MaskedDiver }
+    private enum ElfAnimation { Briefcase, SnowmanMixUp, Stumble, RunawayPresent, SledWipeout }
     private const float MaskedDiverImpact = 0.47f;
+    private const float WinterArrivalDuration = 6.8f;
+    private const float WinterGiftRelease = 1.42f;
+    private const float WinterGiftLands = 4.08f;
+    private const float WinterFishReveal = 4.52f;
+    private const float WinterGiftFloor = 474;
+    private const float ElfCrossingTime = 5.8f;
+    private const float ElfWaveTime = 1.8f;
+    private const float ElfWalkDuration = ElfCrossingTime + ElfWaveTime;
+    private const float ElfStumbleDuration = 8.8f;
+    private const float SnowmanMixUpDuration = 10.6f;
+    private const float RunawayPresentDuration = 7.1f;
+    private const float SledWipeoutDuration = 7.4f;
+    private const float SnowmanX = 455;
+    private const float SnowmanFloor = 474;
+    private static readonly PointF[] StaggerSteps =
+    {
+        new PointF(0, 0), new PointF(0.17f, 0.08f), new PointF(0.34f, 0.39f),
+        new PointF(0.54f, 0.43f), new PointF(0.66f, 0.69f), new PointF(0.79f, 0.71f),
+        new PointF(0.93f, 0.97f), new PointF(1, 1)
+    };
 
     private static readonly Color[] WaterTops =
     {
@@ -53,14 +73,20 @@ internal sealed class FishbowlClock : Button
     private int[] fish = new int[0];
     private int supervisorFish = -1;
     private readonly Random costumeRandom = new Random();
+    private readonly Random sceneryRandom = new Random();
     private readonly Dictionary<int, bool> costumes = new Dictionary<int, bool>();
+    private float nextElfWalk = -1;
+    private bool elfWalksRight;
+    private bool elfNightHours;
+    private ElfAnimation? elfAnimation;
     private int transitionFish = -1;
     private bool leaving;
     private ClockOutAnimation clockOutAnimation;
     private readonly Stopwatch transition = new Stopwatch();
     private float transitionStart;
-    private readonly Stream sharkCueStream;
     private readonly SoundPlayer sharkCue;
+    private readonly SoundPlayer sleighCue;
+    private SoundPlayer activePunchCue;
 
     public void SetFish(IEnumerable<int> employeeIndices)
     {
@@ -74,8 +100,7 @@ internal sealed class FishbowlClock : Button
 
     public void BeginPunchAnimation(int employeeIndex, bool isLeaving)
     {
-        if (transitionFish >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Eaten)
-            sharkCue.Stop();
+        StopPunchCue();
 
         transitionFish = employeeIndex;
         leaving = isLeaving;
@@ -90,15 +115,23 @@ internal sealed class FishbowlClock : Button
         transitionStart = (float)swimming.Elapsed.TotalSeconds;
         transition.Restart();
         if (leaving && clockOutAnimation == ClockOutAnimation.Eaten)
-            PlaySharkCue();
+            PlayPunchCue(sharkCue);
+        else if (IsWinterArrival(employeeIndex, isLeaving))
+            PlayPunchCue(sleighCue);
         Invalidate();
     }
 
-    private void PlaySharkCue()
+    private bool IsWinterArrival(int employeeIndex, bool isLeaving)
+    {
+        return !isLeaving && employeeIndex >= 0 && season == Season.Winter;
+    }
+
+    private void PlayPunchCue(SoundPlayer cue)
     {
         try
         {
-            sharkCue.Play();
+            cue.Play();
+            activePunchCue = cue;
         }
         catch (InvalidOperationException error)
         {
@@ -110,13 +143,25 @@ internal sealed class FishbowlClock : Button
         }
     }
 
+    private void StopPunchCue()
+    {
+        if (activePunchCue == null) return;
+        activePunchCue.Stop();
+        activePunchCue = null;
+    }
+
     private Season season;
 
     public void SetDate(DateTime localDate)
     {
+        elfNightHours = localDate.Hour >= 17;
         Season nextSeason = localDate.Month == 11 && localDate.Day >= 28
             ? Season.Winter : (Season)((localDate.Month % 12) / 3);
-        if (nextSeason != season) costumes.Clear();
+        if (nextSeason != season)
+        {
+            costumes.Clear();
+            nextElfWalk = -1;
+        }
         season = nextSeason;
     }
 
@@ -125,8 +170,9 @@ internal sealed class FishbowlClock : Button
 
     public FishbowlClock()
     {
-        sharkCueStream = typeof(FishbowlClock).Assembly.GetManifestResourceStream("SharkCue.wav");
-        sharkCue = new SoundPlayer(sharkCueStream);
+        var assembly = typeof(FishbowlClock).Assembly;
+        sharkCue = new SoundPlayer(assembly.GetManifestResourceStream("SharkCue.wav"));
+        sleighCue = new SoundPlayer(assembly.GetManifestResourceStream("SleighBells.wav"));
         DoubleBuffered = true;
         animation.Tick += (sender, args) => Invalidate();
     }
@@ -145,8 +191,7 @@ internal sealed class FishbowlClock : Button
             animation.Stop();
             swimming.Stop();
             transition.Reset();
-            if (transitionFish >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Eaten)
-                sharkCue.Stop();
+            StopPunchCue();
             transitionFish = -1;
         }
     }
@@ -163,10 +208,11 @@ internal sealed class FishbowlClock : Button
         if (disposing)
         {
             animation.Dispose();
-            if (transitionFish >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Eaten)
-                sharkCue.Stop();
+            StopPunchCue();
+            sharkCue.Stream.Dispose();
+            sleighCue.Stream.Dispose();
             sharkCue.Dispose();
-            sharkCueStream.Dispose();
+            sleighCue.Dispose();
         }
     }
 
@@ -222,11 +268,14 @@ internal sealed class FishbowlClock : Button
             }
 
             DrawBowlFloor(canvas, time, season);
+            if (season == Season.Winter) DrawWinterElf(canvas, time);
             DrawBubbles(canvas, time);
             canvas.Restore(clipped);
 
             bool caught = leaving && clockOutAnimation == ClockOutAnimation.Caught;
-            float transitionDuration = caught ? 6f : 4.5f;
+            bool supervisorArrival = !leaving && transitionFish >= 0 && transitionFish == supervisorFish;
+            bool winterArrival = IsWinterArrival(transitionFish, leaving);
+            float transitionDuration = caught ? 6f : winterArrival ? WinterArrivalDuration : 4.5f;
             float elapsed = (float)transition.Elapsed.TotalSeconds;
             bool animating = transitionFish >= 0 && transition.IsRunning && elapsed < transitionDuration;
             bool fishing = animating && caught;
@@ -241,7 +290,12 @@ internal sealed class FishbowlClock : Button
                 if (animating && !leaving && index == transitionFish) continue;
                 DrawFish(canvas, bowl, time, scale, index, -1, false, sharkProgress);
             }
-            if (animating && !leaving && transitionFish == supervisorFish)
+            if (animating && winterArrival)
+            {
+                DrawSantaSleigh(canvas, elapsed);
+                DrawWinterArrivalGift(canvas, elapsed);
+            }
+            else if (animating && supervisorArrival)
                 DrawSupervisorLimo(canvas, elapsed);
             if (animating)
                 DrawFish(canvas, bowl, leaving ? transitionStart : time, scale, transitionFish,
@@ -280,6 +334,7 @@ internal sealed class FishbowlClock : Button
 
     private static void DrawChristmas(Graphics canvas, float time)
     {
+        DrawSantasWorkshop(canvas);
         using (var trunk = new SolidBrush(Color.FromArgb(124, 79, 58)))
         using (var needles = new SolidBrush(Color.FromArgb(36, 151, 112)))
         using (var light = new SolidBrush(Color.FromArgb(255, 224, 140)))
@@ -303,6 +358,9 @@ internal sealed class FishbowlClock : Button
         }
         using (var snow = new SolidBrush(Color.FromArgb(180, 235, 247, 255)))
         {
+            DrawPlantedCandyCane(canvas, snow, 224, 448, 0.36f, 12);
+            DrawPlantedCandyCane(canvas, snow, 575, 448, 0.42f, -14);
+            DrawPlantedCandyCane(canvas, snow, 558, 456, 0.25f, 10);
             for (int index = 0; index < 17; index++)
             {
                 float x = 202 + index * 23 + (float)Math.Sin(time + index) * 6;
@@ -310,6 +368,468 @@ internal sealed class FishbowlClock : Button
                 int size = 2 + index % 4;
                 canvas.FillEllipse(snow, x, y, size, size);
             }
+        }
+    }
+
+    private void DrawWinterElf(Graphics canvas, float time)
+    {
+        float duration;
+        switch (elfAnimation)
+        {
+            case ElfAnimation.SnowmanMixUp: duration = SnowmanMixUpDuration; break;
+            case ElfAnimation.Stumble: duration = ElfStumbleDuration; break;
+            case ElfAnimation.RunawayPresent: duration = RunawayPresentDuration; break;
+            case ElfAnimation.SledWipeout: duration = SledWipeoutDuration; break;
+            default: duration = ElfWalkDuration; break;
+        }
+        if (nextElfWalk < 0 || time >= nextElfWalk + duration)
+        {
+            nextElfWalk = time + sceneryRandom.Next(14 * 60, 16 * 60 + 1);
+            elfWalksRight = sceneryRandom.Next(2) == 0;
+            elfAnimation = null;
+        }
+
+        float elapsed = time - nextElfWalk;
+        if (elapsed < 0) return;
+        if (!elfAnimation.HasValue)
+        {
+            elfAnimation = elfNightHours ? (ElfAnimation)((int)ElfAnimation.Stumble + sceneryRandom.Next(3))
+                : sceneryRandom.Next(2) == 0 ? ElfAnimation.Briefcase : ElfAnimation.SnowmanMixUp;
+        }
+        bool snowmanMixUp = elfAnimation == ElfAnimation.SnowmanMixUp;
+        bool stumbling = elfAnimation == ElfAnimation.Stumble;
+        bool runawayPresent = elfAnimation == ElfAnimation.RunawayPresent;
+        bool sledWipeout = elfAnimation == ElfAnimation.SledWipeout;
+        float pauseAge = elapsed - ElfCrossingTime / 2;
+        bool waving = !stumbling && pauseAge >= 0 && pauseAge < ElfWaveTime;
+        float walkingTime = elapsed - Math.Max(0, Math.Min(ElfWaveTime, pauseAge));
+        float walk = walkingTime / ElfCrossingTime;
+        float stride = (float)Math.Sin(walkingTime * 15) * Unit(Math.Abs(walkingTime - ElfCrossingTime / 2) / 0.22f);
+        float lean = 0;
+        float down = 0;
+        float balance = 0;
+        if (stumbling)
+        {
+            const float trip = 3.24f;
+            const float resume = 5.55f;
+            float before = Unit(elapsed / trip);
+            float after = Unit((elapsed - resume) / (ElfStumbleDuration - resume));
+            float fall = Unit((elapsed - trip) / 0.48f);
+            float rise = Unit((elapsed - 4.26f) / 1.22f);
+            down = fall * fall * (3 - 2 * fall) * (1 - rise * rise * (3 - 2 * rise));
+            walk = 0.5f * (StaggerDistance(before) + StaggerDistance(after));
+            float legProgress = elapsed < trip ? before : after;
+            float moving = elapsed < trip ? Unit((trip - elapsed) / 0.25f) : Unit((elapsed - resume) / 0.32f);
+            balance = moving * Math.Max(Unit(1 - Math.Abs(legProgress - 0.44f) / 0.11f),
+                Unit(1 - Math.Abs(legProgress - 0.725f) / 0.08f));
+            stride = (float)Math.Sin(walk * 102 + 0.68 * Math.Sin(elapsed * 5)) * moving * (1 - 0.68f * balance);
+            lean = 81 * down + (float)(11 * Math.Sin(elapsed * 6) + 5 * Math.Sin(elapsed * 11)) * moving
+                - balance * 25;
+        }
+        float across = elfWalksRight ? walk : 1 - walk;
+        float x = 224 + 352 * across;
+        float edge = 2 * across - 1;
+        float floorY = 453 + 23 * (1 - edge * edge);
+        float step = stride * 8;
+        float bob = Math.Abs(stride) * 2;
+        float fade = Unit(Math.Min(walk, 1 - walk) / 0.09f);
+        bool wearingHat = true;
+        bool surprised = false;
+        float sledSeat = 0;
+        if (snowmanMixUp)
+        {
+            float arrive = Unit(elapsed / 2.28f);
+            float leave = Unit((elapsed - 7.8f) / 2.8f);
+            float shaping = elapsed >= 2.28f && elapsed < 4.68f ? (float)Math.Sin((elapsed - 2.28f) * 7) : 0;
+            float recoil = Unit((elapsed - 6.65f) / 0.2f) * (1 - Unit((elapsed - 6.92f) / 0.45f));
+            float doubleTake = Unit((elapsed - 7.25f) / 0.17f) * (1 - Unit((elapsed - 7.43f) / 0.35f));
+            x = 225 + 179 * arrive - 160 * leave - 14 * recoil - 7 * doubleTake;
+            float edgeOfBowl = (x - 400) / 176;
+            floorY = SnowmanFloor - 20 * edgeOfBowl * edgeOfBowl - 13 * recoil - 4 * doubleTake;
+            step = arrive < 1 || leave > 0 ? 7 * (float)Math.Sin(elapsed * 14) : 0;
+            bob = Math.Abs(step) / 4 - 5 * Math.Abs(shaping);
+            lean = 11 * Math.Abs(shaping) - 18 * recoil - 12 * doubleTake;
+            fade = Unit(elapsed / 0.42f) * (1 - Unit((elapsed - 10.05f) / 0.55f));
+            pauseAge = elapsed - 5.72f;
+            waving = pauseAge >= 0 && pauseAge < 0.9f;
+            wearingHat = elapsed < 4.69f;
+            surprised = elapsed >= 6.7f && elapsed < 8.1f;
+            DrawSnowman(canvas, elapsed);
+        }
+        else if (runawayPresent)
+        {
+            float carry = Unit(elapsed / 1.75f);
+            float chase = Unit((elapsed - 2.43f) / 4.35f);
+            x = 222 + 115 * carry + 231 * chase;
+            floorY = 453 + 23 * (1 - (x - 400) * (x - 400) / (180 * 180));
+            bool running = elapsed >= 2.43f;
+            step = elapsed < 1.75f || running ? (running ? 11 : 7) * (float)Math.Sin(elapsed * (running ? 24 : 14)) : 0;
+            bob = Math.Abs(step) * 0.34f;
+            lean = running ? 16 : 0;
+            waving = false;
+            surprised = elapsed > 1.9f && elapsed < 2.58f;
+            fade = Unit(elapsed / 0.35f) * (1 - Unit((elapsed - 6.52f) / 0.58f));
+            DrawRunawayGift(canvas, elapsed, x, floorY - bob);
+        }
+        else if (sledWipeout)
+        {
+            const float crash = 3.25f;
+            float slide = Unit(elapsed / crash);
+            float progress = slide * (0.26f + 0.74f * slide);
+            float tumble = Unit((elapsed - crash) / 0.68f);
+            float recover = Unit((elapsed - 4.23f) / 0.64f);
+            float exit = Unit((elapsed - 5.03f) / 2.37f);
+            x = 222 + 267 * progress + 38 * tumble + 65 * exit;
+            floorY = 415 + 58 * progress - 40 * (float)Math.Sin(Math.PI * tumble) - 9 * exit;
+            sledSeat = (1 - tumble);
+            lean = -12 * sledSeat + 66 * (float)Math.Sin(Math.PI * tumble);
+            waving = false;
+            surprised = elapsed >= crash && elapsed < 4.55f;
+            step = 7 * (float)Math.Sin(elapsed * 15) * Unit(exit * 8);
+            bob = -10 * sledSeat - 28 * (1 - recover) * tumble + Math.Abs(step) * 0.2f;
+            fade = Unit(elapsed / 0.45f) * (1 - Unit((elapsed - 6.65f) / 0.75f));
+            DrawSledWipeoutProps(canvas, elapsed, crash, x, floorY, tumble);
+        }
+        int alpha = (int)(255 * fade);
+
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, floorY);
+        canvas.ScaleTransform(snowmanMixUp || runawayPresent || sledWipeout || waving || elfWalksRight ? 1 : -1, 1);
+        using (var shadow = new SolidBrush(Color.FromArgb(alpha / 3, 28, 48, 74)))
+        using (var coat = new SolidBrush(Color.FromArgb(alpha, 36, 155, 107)))
+        using (var skin = new SolidBrush(Color.FromArgb(alpha, 251, 194, 144)))
+        using (var red = new SolidBrush(Color.FromArgb(alpha, 217, 64, 80)))
+        using (var cream = new SolidBrush(Color.FromArgb(alpha, 255, 234, 180)))
+        using (var dark = new SolidBrush(Color.FromArgb(alpha, 22, 69, 57)))
+        using (var tights = new Pen(red.Color, 5) { EndCap = LineCap.Round })
+        using (var sleeve = new Pen(coat.Color, 5) { EndCap = LineCap.Round })
+        using (var hatEdge = new Pen(dark.Color, 1.5f) { LineJoin = LineJoin.Round })
+        {
+            canvas.FillEllipse(shadow, -16, -3, 32, 6);
+            canvas.RotateTransform(lean);
+            canvas.DrawLine(tights, -5, -17 - bob, -5 - step, -4 - Math.Max(0, step) * 0.48f);
+            canvas.DrawLine(tights, 5, -17 - bob, 5 + step, -4 - Math.Max(0, -step) * 0.48f);
+            canvas.FillEllipse(cream, -7 - step * 0.65f, -12 - bob, 5, 3);
+            canvas.FillEllipse(cream, 3 + step * 0.65f, -12 - bob, 5, 3);
+            canvas.FillEllipse(dark, -8 - step, -6 - Math.Max(0, step) * 0.48f, 12, 6);
+            canvas.FillEllipse(dark, 2 + step, -6 - Math.Max(0, -step) * 0.48f, 12, 6);
+
+            canvas.TranslateTransform(0, -bob);
+            float freeHandX = -10 + step - 13 * balance;
+            float freeHandY = -20 - 11 * balance;
+            canvas.DrawLine(sleeve, -7, -28, freeHandX, freeHandY);
+            if (balance > 0) canvas.FillEllipse(skin, freeHandX - 3, freeHandY - 3, 6, 6);
+            canvas.FillPolygon(coat, new[] { new Point(-7, -32), new Point(9, -32), new Point(13, -15), new Point(-10, -15) });
+            canvas.FillRectangle(dark, -9, -22, 21, 4);
+            canvas.FillRectangle(cream, 0, -23, 5, 6);
+            canvas.FillEllipse(red, -7, -34, 19, 7);
+            canvas.FillPolygon(skin, new[] { new Point(-13, -43), new Point(-4, -41), new Point(-4, -35) });
+            if (waving)
+            {
+                canvas.FillPolygon(skin, new[] { new Point(17, -43), new Point(9, -41), new Point(9, -35) });
+                canvas.FillEllipse(skin, -9, -48, 23, 18);
+                canvas.FillEllipse(dark, -4, -42, 3, 3);
+                canvas.FillEllipse(dark, 6, -42, 3, 3);
+                canvas.DrawArc(hatEdge, -2, -42, 9, 8, 22, 140);
+            }
+            else
+            {
+                canvas.FillEllipse(skin, -8, -48, 22, 17);
+                if (surprised)
+                {
+                    canvas.FillEllipse(cream, 3, -45, 10, 9);
+                    canvas.FillEllipse(dark, 9, -43, 3, 4);
+                    canvas.FillEllipse(dark, 8, -36, 5, 4);
+                }
+                else canvas.FillEllipse(dark, 8, -42, 3, 3);
+            }
+            if (wearingHat) DrawElfHat(canvas, alpha);
+            else canvas.FillPie(dark, -8, -49, 21, 12, 183, 173);
+            if (waving)
+            {
+                float raise = Unit(Math.Min(pauseAge, (snowmanMixUp ? 0.9f : ElfWaveTime) - pauseAge) / 0.24f);
+                float wave = (float)Math.Sin(pauseAge * 17) * raise;
+                float handX = 11 + 14 * raise + 6 * wave;
+                float handY = -21 - 24 * raise + 3 * Math.Abs(wave);
+                canvas.DrawLines(sleeve, new[] { new PointF(8, -28), new PointF(12 + 7 * raise, -25 - 7 * raise), new PointF(handX, handY) });
+                canvas.FillEllipse(skin, handX - 3, handY - 5, 7, 9);
+            }
+            else if (stumbling)
+            {
+                float handX = 10 - step - 19 * down;
+                float handY = -20 - 6 * down;
+                canvas.DrawLine(sleeve, 8, -28, handX, handY);
+                canvas.FillEllipse(skin, handX - 2, handY - 1, 5, 5);
+                DrawElfBeer(canvas, handX + 3, handY - 4, alpha);
+            }
+            else if (snowmanMixUp)
+            {
+                float reach = elapsed >= 2.28f && elapsed < 5.5f
+                    ? 8 * Math.Abs((float)Math.Sin(elapsed * 6)) : surprised ? 9 : 0;
+                canvas.DrawLine(sleeve, 8, -28, 14 + reach, -20 - reach);
+                canvas.FillEllipse(skin, 12 + reach, -22 - reach, 6, 6);
+            }
+            else if (runawayPresent || sledWipeout)
+            {
+                float reach = runawayPresent ? (elapsed < 1.75f ? 8 : 13) : 12 * sledSeat;
+                float handY = -21 - 3 * reach / 13;
+                canvas.DrawLine(sleeve, 8, -28, 13 + reach, handY);
+                canvas.FillEllipse(skin, 11 + reach, handY - 2, 6, 6);
+            }
+            else
+            {
+                canvas.DrawLine(sleeve, 8, -28, 10 - step, -20);
+                canvas.FillEllipse(skin, 8 - step, -21, 5, 5);
+            }
+            if (elfAnimation == ElfAnimation.Briefcase)
+            {
+                DrawElfBriefcase(canvas, freeHandX, freeHandY, alpha);
+                canvas.FillEllipse(skin, freeHandX - 3, freeHandY - 2, 6, 5);
+            }
+        }
+        canvas.Restore(position);
+    }
+
+    private static void DrawRunawayGift(Graphics canvas, float seconds, float elfX, float elfY)
+    {
+        float escape = Unit((seconds - 2.08f) / 4.55f);
+        float hop = Unit((seconds - 1.75f) / 0.33f);
+        float x = seconds < 1.75f ? elfX + 22 : 359 + 224 * escape;
+        float floor = 453 + 23 * (1 - (x - 400) * (x - 400) / (180 * 180));
+        float stride = (float)Math.Sin((seconds - 2.08f) * 25);
+        float y = seconds < 2.08f ? elfY - 18 - 7 * (float)Math.Sin(hop * Math.PI) + 11 * hop
+            : floor - 8 - Math.Abs(stride) * 5;
+        int alpha = (int)(255 * Unit(seconds / 0.35f) * (1 - Unit((seconds - 6.2f) / 0.65f)));
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, y);
+        if (seconds >= 2.08f)
+        {
+            using (var shoes = new Pen(Color.FromArgb(alpha, 87, 47, 62), 3) { EndCap = LineCap.Round })
+            {
+                canvas.DrawLines(shoes, new[] { new PointF(-6, -3), new PointF(-6 + stride * 8, 5), new PointF(-2 + stride * 8, 7) });
+                canvas.DrawLines(shoes, new[] { new PointF(6, -3), new PointF(6 - stride * 8, 5), new PointF(10 - stride * 8, 7) });
+            }
+        }
+        canvas.RotateTransform(seconds < 2.08f ? -20 * (float)Math.Sin(hop * Math.PI) : 12 * stride);
+        canvas.ScaleTransform(0.32f, 0.32f);
+        DrawFallingPresent(canvas, 0, 0, alpha);
+        canvas.Restore(position);
+    }
+
+    private static void DrawSledWipeoutProps(Graphics canvas, float seconds, float crash, float riderX, float riderY, float tumble)
+    {
+        int alpha = (int)(255 * Unit(seconds / 0.5f) * (1 - Unit((seconds - 6.7f) / 0.7f)));
+        using (var bank = new SolidBrush(Color.FromArgb(alpha, 176, 213, 233)))
+        using (var snow = new SolidBrush(Color.FromArgb(alpha, 232, 247, 252)))
+        {
+            canvas.FillEllipse(bank, 510, 445, 74, 24);
+            canvas.FillEllipse(snow, 518, 442, 45, 19);
+            canvas.FillEllipse(snow, 541, 445, 33, 14);
+        }
+
+        float sledX = seconds < crash ? riderX : 489 + 81 * tumble;
+        float sledY = seconds < crash ? riderY : 473 - 47 * (float)Math.Sin(tumble * Math.PI) - 11 * tumble;
+        int sledAlpha = (int)(alpha * (1 - Unit((tumble - 0.72f) / 0.28f)));
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(sledX, sledY);
+        canvas.RotateTransform(7 + 144 * tumble);
+        using (var rail = new Pen(Color.FromArgb(sledAlpha, 255, 202, 124), 3) { EndCap = LineCap.Round })
+        using (var seat = new SolidBrush(Color.FromArgb(sledAlpha, 197, 60, 77)))
+        {
+            canvas.FillRectangle(seat, -21, -8, 43, 6);
+            canvas.DrawLine(rail, -15, -2, -13, 5);
+            canvas.DrawLine(rail, 13, -2, 15, 5);
+            canvas.DrawBezier(rail, -25, 5, -9, 9, 29, 8, 27, -4);
+        }
+        canvas.Restore(position);
+
+        float burst = Unit((seconds - crash) / 0.87f);
+        if (seconds < crash || burst >= 1) return;
+        using (var powder = new SolidBrush(Color.FromArgb((int)(209 * (1 - burst * burst)), 240, 250, 255)))
+        {
+            for (int flake = 0; flake < 8; flake++)
+            {
+                float x = 516 + (flake - 3.5f) * (6 + 5 * burst);
+                float y = 450 - (22 + 9 * (flake % 3)) * burst + 24 * burst * burst;
+                float size = 12 + flake % 3 * 3 + 9 * burst;
+                canvas.FillEllipse(powder, x - size / 2, y - size / 2, size, size);
+            }
+        }
+    }
+
+    private static void DrawElfHat(Graphics canvas, int alpha)
+    {
+        using (var hat = new SolidBrush(Color.FromArgb(alpha, 74, 188, 119)))
+        using (var pom = new SolidBrush(Color.FromArgb(alpha, 217, 64, 80)))
+        using (var edge = new Pen(Color.FromArgb(alpha, 22, 69, 57), 1.5f) { LineJoin = LineJoin.Round })
+        using (var brim = new Pen(Color.FromArgb(alpha, 255, 234, 180), 4.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var shape = new GraphicsPath())
+        {
+            shape.AddBezier(-10, -48, -11, -55, -11, -65, -19, -67);
+            shape.AddBezier(-19, -67, -22, -68, -25, -66, -27, -63);
+            shape.AddBezier(-27, -63, -24, -75, -14, -77, -7, -73);
+            shape.AddBezier(-7, -73, 3, -68, 6, -56, 14, -48);
+            shape.CloseFigure();
+            canvas.FillPath(hat, shape);
+            canvas.DrawPath(edge, shape);
+            canvas.DrawBezier(brim, -10, -48, -4, -49, 7, -50, 14, -47);
+            canvas.FillEllipse(pom, -31, -67, 9, 9);
+        }
+    }
+
+    private static void DrawSnowman(Graphics canvas, float seconds)
+    {
+        if (seconds < 2.36f) return;
+        int alpha = (int)(255 * (1 - Unit((seconds - 9.68f) / 0.92f)));
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(SnowmanX, SnowmanFloor);
+        using (var shadow = new SolidBrush(Color.FromArgb(alpha / 3, 39, 68, 91)))
+        using (var snow = new SolidBrush(Color.FromArgb(alpha, 224, 242, 249)))
+        using (var shine = new SolidBrush(Color.FromArgb(alpha, 247, 252, 255)))
+        using (var outline = new Pen(Color.FromArgb(alpha, 123, 177, 203), 2))
+        using (var coal = new SolidBrush(Color.FromArgb(alpha, 29, 49, 68)))
+        using (var carrot = new SolidBrush(Color.FromArgb(alpha, 253, 147, 69)))
+        using (var scarf = new SolidBrush(Color.FromArgb(alpha, 213, 71, 91)))
+        using (var twig = new Pen(Color.FromArgb(alpha, 96, 59, 48), 3) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            float baseSize = Unit((seconds - 2.36f) / 0.76f);
+            canvas.FillEllipse(shadow, -27 * baseSize, -4, 54 * baseSize, 8);
+            for (int index = 0; index < 3; index++)
+            {
+                float build = Unit((seconds - 2.36f - 0.67f * index) / 0.72f);
+                if (build == 0) continue;
+                float diameter = (48 - index * 9) * build;
+                float left = -diameter / 2 - 21 * (1 - build);
+                float top = -25 * index - diameter;
+                canvas.FillEllipse(snow, left, top, diameter, diameter);
+                canvas.DrawEllipse(outline, left, top, diameter, diameter);
+                canvas.FillEllipse(shine, left + diameter * 0.16f, top + diameter * 0.12f, diameter * 0.48f, diameter * 0.22f);
+            }
+            if (seconds >= 4.42f)
+            {
+                float raise = Unit((seconds - 6.58f) / 0.24f) * (1 - Unit((seconds - 7.82f) / 0.42f));
+                float wave = (float)Math.Sin((seconds - 6.58f) * 15) * raise;
+                float armX = -40 + 9 * wave;
+                float armY = -41 - 20 * raise;
+                canvas.DrawLines(twig, new[] { new PointF(-14,-37), new PointF(-28,-40), new PointF(armX,armY) });
+                canvas.DrawLine(twig, armX, armY, armX - 2, armY - 7);
+                canvas.DrawLine(twig, armX, armY, armX - 7, armY - 4);
+                canvas.DrawLine(twig, 15, -35, 33, -45);
+                canvas.DrawLine(twig, 33, -45, 39, -44);
+                canvas.DrawLine(twig, 33, -45, 35, -51);
+                canvas.FillRectangle(scarf, -15, -52, 30, 7);
+                canvas.FillRectangle(scarf, 8, -48, 6, 14);
+                canvas.FillEllipse(coal, -9, -69, 4, 4);
+                canvas.FillEllipse(coal, 3, -69, 4, 4);
+                canvas.FillEllipse(coal, -2, -59, 4, 3);
+                canvas.FillEllipse(coal, -2, -40, 4, 4);
+                canvas.FillEllipse(coal, -2, -30, 4, 4);
+                canvas.FillPolygon(carrot, new[] { new Point(-4,-65), new Point(-16,-62), new Point(-3,-61) });
+            }
+            if (seconds >= 4.69f)
+            {
+                float place = Unit((seconds - 4.69f) / 0.8f);
+                canvas.TranslateTransform(-51 * (1 - place), -27 * place - 41 * (float)Math.Sin(Math.PI * place));
+                canvas.RotateTransform(-16 * (float)Math.Sin(Math.PI * place));
+                DrawElfHat(canvas, alpha);
+            }
+        }
+        canvas.Restore(position);
+    }
+
+    private static float StaggerDistance(float progress)
+    {
+        for (int index = 1; index < StaggerSteps.Length; index++)
+        {
+            PointF end = StaggerSteps[index];
+            if (progress > end.X) continue;
+            PointF start = StaggerSteps[index - 1];
+            float phase = (progress - start.X) / (end.X - start.X);
+            float eased = 0.3f * phase + 0.7f * phase * phase * (3 - 2 * phase);
+            return start.Y + (end.Y - start.Y) * eased;
+        }
+        return 1;
+    }
+
+    private static void DrawElfBriefcase(Graphics canvas, float x, float y, int alpha)
+    {
+        using (var leather = new SolidBrush(Color.FromArgb(alpha, 139, 83, 49)))
+        using (var flap = new SolidBrush(Color.FromArgb(alpha, 183, 116, 67)))
+        using (var clasp = new SolidBrush(Color.FromArgb(alpha, 242, 196, 104)))
+        using (var edge = new Pen(Color.FromArgb(alpha, 77, 48, 39), 1.6f) { LineJoin = LineJoin.Round })
+        {
+            canvas.DrawArc(edge, x - 4, y, 8, 9, 180, 180);
+            canvas.FillRectangle(leather, x - 11, y + 5, 22, 13);
+            canvas.FillRectangle(flap, x - 11, y + 5, 22, 6);
+            canvas.DrawRectangle(edge, x - 11, y + 5, 22, 13);
+            canvas.FillRectangle(clasp, x - 5, y + 9, 3, 4);
+            canvas.FillRectangle(clasp, x + 3, y + 9, 3, 4);
+        }
+    }
+
+    private static void DrawElfBeer(Graphics canvas, float x, float y, int alpha)
+    {
+        using (var glass = new Pen(Color.FromArgb(alpha, 255, 222, 157), 1.6f))
+        using (var beer = new SolidBrush(Color.FromArgb(alpha, 223, 130, 40)))
+        using (var foam = new SolidBrush(Color.FromArgb(alpha, 255, 244, 217)))
+        {
+            canvas.DrawEllipse(glass, x + 10, y - 4, 7, 8);
+            canvas.FillRectangle(beer, x, y - 7, 12, 13);
+            canvas.DrawRectangle(glass, x, y - 7, 12, 13);
+            canvas.FillEllipse(foam, x - 1, y - 9, 7, 5);
+            canvas.FillEllipse(foam, x + 4, y - 10, 9, 6);
+        }
+    }
+
+    private static void DrawSantasWorkshop(Graphics canvas)
+    {
+        using (var shadow = new SolidBrush(Color.FromArgb(100, 24, 53, 84)))
+        using (var siding = new SolidBrush(Color.FromArgb(152, 60, 68)))
+        using (var trim = new SolidBrush(Color.FromArgb(89, 37, 53)))
+        using (var door = new SolidBrush(Color.FromArgb(35, 104, 89)))
+        using (var snow = new SolidBrush(Color.FromArgb(226, 246, 251)))
+        using (var snowShade = new Pen(Color.FromArgb(166, 207, 227), 10) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var roofSnow = new Pen(snow.Color, 8) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var seams = new Pen(Color.FromArgb(54, 78, 24, 44), 1))
+        using (var glow = new SolidBrush(Color.FromArgb(49, 255, 193, 99)))
+        using (var pane = new LinearGradientBrush(new Rectangle(348, 394, 104, 29),
+            Color.FromArgb(255, 236, 160), Color.FromArgb(247, 165, 77), 90))
+        using (var lettering = new SolidBrush(Color.FromArgb(255, 236, 179)))
+        using (var signFont = new Font("Segoe UI", 10, FontStyle.Bold, GraphicsUnit.Pixel))
+        using (var align = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        {
+            canvas.FillEllipse(shadow, 321, 441, 158, 15);
+            canvas.FillRectangle(siding, 336, 369, 128, 77);
+            for (int y = 384; y < 446; y += 8)
+                canvas.DrawLine(seams, 336, y, 464, y);
+            canvas.FillRectangle(trim, 438, 332, 15, 33);
+            canvas.FillEllipse(snow, 435, 327, 21, 10);
+
+            var gable = new[] { new Point(320, 375), new Point(400, 328), new Point(480, 375) };
+            canvas.FillPolygon(trim, gable);
+            canvas.DrawLines(snowShade, gable);
+            canvas.DrawLines(roofSnow, new[] { new Point(320, 372), new Point(400, 325), new Point(480, 372) });
+            canvas.FillEllipse(snow, 327, 367, 21, 11);
+            canvas.FillEllipse(snow, 460, 369, 13, 9);
+
+            canvas.FillRectangle(trim, 349, 372, 102, 17);
+            canvas.DrawString("Santa's Workshop", signFont, lettering, new RectangleF(349, 372, 102, 17), align);
+            foreach (int windowX in new[] { 346, 428 })
+            {
+                canvas.FillEllipse(glow, windowX - 10, 385, 46, 50);
+                canvas.FillRectangle(trim, windowX, 393, 26, 30);
+                canvas.FillRectangle(pane, windowX + 3, 396, 20, 24);
+                canvas.FillRectangle(trim, windowX + 12, 395, 2, 26);
+                canvas.FillRectangle(trim, windowX + 2, 406, 22, 2);
+                canvas.FillRectangle(snow, windowX - 2, 421, 30, 3);
+            }
+            canvas.FillEllipse(trim, 381, 399, 38, 34);
+            canvas.FillRectangle(trim, 381, 416, 38, 30);
+            canvas.FillEllipse(door, 385, 403, 30, 28);
+            canvas.FillRectangle(door, 385, 417, 30, 29);
+            canvas.FillEllipse(lettering, 408, 427, 3, 3);
+            canvas.FillEllipse(snow, 326, 439, 42, 11);
+            canvas.FillEllipse(snow, 441, 440, 30, 9);
         }
     }
 
@@ -447,6 +967,7 @@ internal sealed class FishbowlClock : Button
         bool eaten = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Eaten;
         bool hookedByCane = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.CandyCane;
         bool hitByPresent = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Present;
+        bool winterArrival = progress >= 0 && IsWinterArrival(index, leaving);
         if (progress >= 0)
         {
             if (hookedByCane)
@@ -552,6 +1073,20 @@ internal sealed class FishbowlClock : Button
                         canvas.DrawLine(line, rodX, rodY, rodX + (hookX - rodX) * cast, rodY + (hookY - rodY) * cast);
                 }
             }
+            else if (winterArrival)
+            {
+                float seconds = progress * WinterArrivalDuration;
+                if (seconds < WinterFishReveal) return;
+                float reveal = Unit((seconds - WinterFishReveal) / 0.62f);
+                float settle = Unit((seconds - 4.82f) / (WinterArrivalDuration - 4.82f));
+                settle = settle * settle * (3 - 2 * settle);
+                x = 400 + (x - 400) * settle;
+                float boxY = WinterGiftFloor - 23 - 47 * reveal;
+                y = boxY + (y - boxY) * settle;
+                size *= 0.48f + 0.52f * reveal;
+                alpha = (int)(255 * reveal);
+                rotation = -25 * direction * (1 - reveal);
+            }
             else
             {
                 // Hold above the rim briefly, then accelerate into the water.
@@ -567,7 +1102,8 @@ internal sealed class FishbowlClock : Button
             }
         }
         GraphicsState transform = canvas.Save();
-        if (progress < 0 || dying || maskedStrike || eaten || hitByPresent || (!leaving && progress * 4.5f >= (index == supervisorFish ? 2.6f : 1.15f)))
+        if (progress < 0 || dying || maskedStrike || eaten || hitByPresent || winterArrival ||
+            (!leaving && progress * 4.5f >= (index == supervisorFish ? 2.6f : 1.15f)))
             canvas.SetClip(bowl, CombineMode.Intersect);
         canvas.TranslateTransform(x, y);
         canvas.RotateTransform(rotation);
@@ -656,6 +1192,17 @@ internal sealed class FishbowlClock : Button
             }
         }
         canvas.Restore(clipped);
+    }
+
+    private static void DrawPlantedCandyCane(Graphics canvas, Brush snow, float x, float y, float scale, float lean)
+    {
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, y);
+        canvas.RotateTransform(lean);
+        canvas.ScaleTransform(lean < 0 ? -scale : scale, -scale);
+        DrawCandyCane(canvas, -39, 137, 1);
+        canvas.Restore(position);
+        canvas.FillEllipse(snow, x - 11, y - 3, 22, 7);
     }
 
     private static void DrawCandyCane(Graphics canvas, float x, float y, float direction)
@@ -843,6 +1390,148 @@ internal sealed class FishbowlClock : Button
             canvas.FillEllipse(teeth, 39, -11, 2, 2);
         }
         canvas.Restore(transform);
+    }
+
+    private static float Unit(float value)
+    {
+        return Math.Max(0, Math.Min(1, value));
+    }
+
+    private static void DrawSantaSleigh(Graphics canvas, float seconds)
+    {
+        float arrival = Unit(seconds / 1.23f);
+        float departure = Unit((seconds - 1.69f) / 1.65f);
+        if (departure >= 1) return;
+        float motion = 1 - arrival + departure;
+        float x = 386 - 670 * (1 - arrival) * (1 - arrival) + 610 * departure * departure;
+        float y = 96 + 4 * (float)Math.Sin(seconds * 8) * motion - 38 * departure;
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, y);
+        using (var red = new SolidBrush(Color.FromArgb(207, 45, 62)))
+        using (var shade = new SolidBrush(Color.FromArgb(119, 25, 49)))
+        using (var white = new SolidBrush(Color.FromArgb(255, 244, 218)))
+        using (var skin = new SolidBrush(Color.FromArgb(244, 183, 140)))
+        using (var sack = new SolidBrush(Color.FromArgb(57, 139, 99)))
+        using (var gold = new Pen(Color.FromArgb(250, 201, 111), 4) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var harness = new Pen(Color.FromArgb(225, 180, 121), 2))
+        using (var carriage = new GraphicsPath())
+        {
+            canvas.DrawBezier(harness, 9, -9, 50, 5, 111, -7, 136, -5);
+            canvas.DrawBezier(harness, 158, -5, 179, 3, 198, -5, 224, -5);
+            canvas.FillEllipse(sack, -79, -27, 37, 44);
+            canvas.FillEllipse(red, -43, -29, 38, 49);
+            canvas.FillEllipse(skin, -32, -49, 25, 25);
+            canvas.FillEllipse(white, -27, -40, 22, 24);
+            canvas.FillPolygon(red, new[] { new Point(-39, -44), new Point(-26, -68), new Point(-10, -46) });
+            canvas.FillEllipse(white, -32, -70, 9, 9);
+            canvas.FillRectangle(white, -40, -49, 33, 6);
+            canvas.FillEllipse(shade, -15, -42, 3, 3);
+
+            carriage.AddBezier(-83, 2, -83, -12, -71, -9, -63, 1);
+            carriage.AddBezier(-63, 1, -36, 19, 9, 14, 23, -5);
+            carriage.AddBezier(23, -5, 31, -12, 44, -8, 40, 0);
+            carriage.AddBezier(40, 0, 33, 27, 13, 29, -55, 29);
+            carriage.AddBezier(-55, 29, -73, 29, -82, 19, -83, 2);
+            carriage.CloseFigure();
+            canvas.FillPath(shade, carriage);
+            canvas.FillEllipse(red, -74, 6, 102, 19);
+            canvas.DrawBezier(gold, -79, 7, -48, 29, 23, 17, 37, -2);
+            canvas.DrawLine(gold, -60, 27, -59, 36);
+            canvas.DrawLine(gold, 7, 27, 9, 36);
+            canvas.DrawBezier(gold, -79, 37, -49, 42, 54, 41, 51, 26);
+        }
+
+        DrawReindeer(canvas, 147, -7, seconds * 16, motion, false);
+        DrawReindeer(canvas, 235, -13, seconds * 16 + 1.45f, motion, true);
+        canvas.Restore(position);
+    }
+
+    private static void DrawReindeer(Graphics canvas, float x, float y, float stride, float motion, bool lead)
+    {
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, y + 3 * (float)Math.Sin(stride) * motion);
+        float kick = 14 * (float)Math.Sin(stride) * motion;
+        using (var fur = new SolidBrush(Color.FromArgb(157, 100, 74)))
+        using (var chest = new SolidBrush(Color.FromArgb(226, 179, 128)))
+        using (var hoof = new SolidBrush(Color.FromArgb(70, 50, 60)))
+        using (var nose = new SolidBrush(lead ? Color.FromArgb(255, 79, 89) : hoof.Color))
+        using (var legs = new Pen(fur.Color, 4) { EndCap = LineCap.Round })
+        using (var antler = new Pen(Color.FromArgb(233, 192, 139), 2.6f) { EndCap = LineCap.Round })
+        using (var collar = new Pen(Color.FromArgb(228, 65, 80), 3))
+        {
+            canvas.DrawLines(legs, new[] { new PointF(-13, 9), new PointF(-17 + kick, 22), new PointF(-12 + kick, 29) });
+            canvas.DrawLines(legs, new[] { new PointF(9, 8), new PointF(12 - kick, 19), new PointF(19 - kick, 25) });
+            canvas.FillEllipse(hoof, -15 + kick, 25, 6, 5);
+            canvas.FillEllipse(hoof, 16 - kick, 21, 6, 5);
+            canvas.FillEllipse(fur, -26, -8, 47, 23);
+            canvas.FillPolygon(fur, new[] { new Point(-22, 0), new Point(-33, -12), new Point(-29, 4) });
+            canvas.FillEllipse(fur, 9, -23, 18, 33);
+            canvas.FillEllipse(fur, 15, -24, 24, 17);
+            canvas.FillEllipse(chest, 25, -17, 18, 12);
+            canvas.FillEllipse(nose, 37, -17, 8, 7);
+            canvas.FillEllipse(hoof, 29, -21, 4, 4);
+            canvas.DrawLine(collar, 12, -8, 25, -4);
+            canvas.FillEllipse(chest, 19, -6, 5, 5);
+            canvas.DrawLines(antler, new[] { new PointF(22, -22), new PointF(11, -34), new PointF(12, -45) });
+            canvas.DrawLine(antler, 12, -35, 4, -41);
+            canvas.DrawLines(antler, new[] { new PointF(28, -23), new PointF(25, -35), new PointF(31, -43) });
+            canvas.DrawLine(antler, 25, -36, 21, -43);
+        }
+        canvas.Restore(position);
+    }
+
+    private static void DrawWinterArrivalGift(Graphics canvas, float seconds)
+    {
+        if (seconds < WinterGiftRelease) return;
+        float drift = Unit((seconds - WinterGiftRelease) / (WinterGiftLands - WinterGiftRelease));
+        float open = Unit((seconds - WinterGiftLands - 0.17f) / 0.68f);
+        float x = 400 + 18 * (float)Math.Sin(drift * 10) * drift * (1 - drift) * 4;
+        float y = 128 + (WinterGiftFloor - 128) * drift * (0.77f + 0.23f * drift);
+        int alpha = (int)(255 * (1 - Unit((seconds - 5.85f) / 0.85f)));
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, y);
+        canvas.RotateTransform(9 * (float)Math.Sin(drift * 10) * (1 - drift) * drift * 4);
+        canvas.ScaleTransform(0.73f, 0.73f);
+        if (open == 0)
+            DrawFallingPresent(canvas, 0, 0, alpha);
+        else
+        {
+            using (var paper = new SolidBrush(Color.FromArgb(alpha, 191, 43, 68)))
+            using (var inside = new SolidBrush(Color.FromArgb(alpha, 89, 27, 55)))
+            using (var lid = new SolidBrush(Color.FromArgb(alpha, 235, 83, 99)))
+            using (var ribbon = new SolidBrush(Color.FromArgb(alpha, 255, 218, 123)))
+            using (var bow = new Pen(ribbon.Color, 5))
+            {
+                canvas.FillRectangle(paper, -43, -50, 86, 50);
+                canvas.FillEllipse(inside, -43, -60, 86, 20);
+                canvas.FillEllipse(lid, -38, -48, 76, 8);
+                canvas.FillRectangle(ribbon, -7, -44, 14, 44);
+                GraphicsState lidPosition = canvas.Save();
+                canvas.TranslateTransform(61 * open, -49 - 48 * (float)Math.Sin(open * Math.PI * 0.73));
+                canvas.RotateTransform(53 * open);
+                canvas.FillRectangle(lid, -47, -14, 94, 16);
+                canvas.FillRectangle(ribbon, -7, -14, 14, 16);
+                canvas.DrawBezier(bow, 0, -14, -39, -20, -25, -44, 0, -14);
+                canvas.DrawBezier(bow, 0, -14, 39, -20, 25, -44, 0, -14);
+                canvas.Restore(lidPosition);
+            }
+
+            float sparkle = Unit((seconds - WinterFishReveal) / 0.88f);
+            if (seconds >= WinterFishReveal && sparkle < 1)
+            {
+                using (var star = new Pen(Color.FromArgb((int)(220 * (1 - sparkle)), 255, 232, 150), 2.6f))
+                {
+                    for (int index = 0; index < 6; index++)
+                    {
+                        float starX = (index - 2.5f) * (14 + 10 * sparkle);
+                        float starY = -57 - (37 + index % 3 * 16) * sparkle - (index % 2) * 12;
+                        canvas.DrawLine(star, starX - 4, starY, starX + 4, starY);
+                        canvas.DrawLine(star, starX, starY - 5, starX, starY + 5);
+                    }
+                }
+            }
+        }
+        canvas.Restore(position);
     }
 
     private static void DrawSupervisorLimo(Graphics canvas, float seconds)
