@@ -91,9 +91,7 @@ internal sealed class FishbowlClock : Button
     private float transitionStart;
     private readonly SoundPlayer sharkCue;
     private readonly SoundPlayer sleighCue;
-    private readonly SoundPlayer elfBlastCue;
     private SoundPlayer activeCue;
-    private float lastElfBlastCue = -1;
 
     public void SetFish(IEnumerable<int> employeeIndices)
     {
@@ -157,15 +155,6 @@ internal sealed class FishbowlClock : Button
         activeCue = null;
     }
 
-    private void PlayElfBlastCueIfDue(float time)
-    {
-        if (season != Season.Winter || elfAnimation != ElfAnimation.BlastOff || nextElfWalk == lastElfBlastCue) return;
-        float sinceLaunch = time - nextElfWalk - ElfBlastOffLaunch;
-        if (sinceLaunch < 0 || sinceLaunch >= 0.25f) return;
-        lastElfBlastCue = nextElfWalk;
-        PlayCue(elfBlastCue);
-    }
-
     private Season season;
 
     public void SetDate(DateTime localDate)
@@ -189,13 +178,8 @@ internal sealed class FishbowlClock : Button
         var assembly = typeof(FishbowlClock).Assembly;
         sharkCue = new SoundPlayer(assembly.GetManifestResourceStream("SharkCue.wav"));
         sleighCue = new SoundPlayer(assembly.GetManifestResourceStream("SleighBells.wav"));
-        elfBlastCue = new SoundPlayer(assembly.GetManifestResourceStream("ElfBlastCue.wav"));
         DoubleBuffered = true;
-        animation.Tick += (sender, args) =>
-        {
-            PlayElfBlastCueIfDue((float)swimming.Elapsed.TotalSeconds);
-            Invalidate();
-        };
+        animation.Tick += (sender, args) => Invalidate();
     }
 
     protected override void OnVisibleChanged(EventArgs args)
@@ -232,10 +216,8 @@ internal sealed class FishbowlClock : Button
             StopCue();
             sharkCue.Stream.Dispose();
             sleighCue.Stream.Dispose();
-            elfBlastCue.Stream.Dispose();
             sharkCue.Dispose();
             sleighCue.Dispose();
-            elfBlastCue.Dispose();
         }
     }
 
