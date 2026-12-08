@@ -1,6 +1,6 @@
 # ClockIt!
 
-ClockIt! is a native Windows desktop time clock for a shared workstation or tablet. Employees enter their PIN to open their clock-in screen, then tap the green **Clock In** or red **Clock Out** button. After confirming the punch, the app shows the fishbowl: the employee's fish drops in when they clock in, or a little fisherman reels it out when they clock out. Tap the screen to return to the PIN pad.
+ClockIt! is a native Windows desktop time clock for a shared workstation or tablet. Employees enter their PIN to open their clock-in screen, then tap the green **Clock In** or red **Clock Out** button. After confirming the punch, the app shows the fishbowl. Clocking in adds the employee's fish, and clocking out plays a random departure from the seasonal rotation, which includes the UFO, rocket, and octopus year-round. Tap the screen to return to the PIN pad.
 
 ## Run ClockIt!
 

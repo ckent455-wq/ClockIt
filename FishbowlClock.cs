@@ -11,7 +11,9 @@ internal sealed class FishbowlClock : Button
 {
     private static readonly Color DeepBlue = Color.FromArgb(10, 30, 45);
     private enum Season { Winter, Spring, Summer, Fall }
-    private enum ClockOutAnimation { Caught, Floats, Eaten, CandyCane, Present, MaskedDiver }
+    private enum ClockOutAnimation { Caught, Floats, Eaten, Ufo, Rocket, Octopus, CandyCane, Present, MaskedDiver }
+    private const float UfoBeamStart = 0.25f;
+    private const float RocketLaunch = 0.55f;
     private enum ElfAnimation { Briefcase, SnowmanMixUp, RunawayPresent, SledWipeout, BlastOff, FeedFish, Stumble }
     private const float MaskedDiverImpact = 0.47f;
     private const float WinterArrivalDuration = 6.8f;
@@ -91,7 +93,9 @@ internal sealed class FishbowlClock : Button
     private float transitionStart;
     private readonly SoundPlayer sharkCue;
     private readonly SoundPlayer sleighCue;
+    private readonly SoundPlayer ufoCue;
     private SoundPlayer activeCue;
+    private bool ufoCuePlayed;
 
     public void SetFish(IEnumerable<int> employeeIndices)
     {
@@ -106,12 +110,13 @@ internal sealed class FishbowlClock : Button
     public void BeginPunchAnimation(int employeeIndex, bool isLeaving)
     {
         StopCue();
+        ufoCuePlayed = false;
 
         transitionFish = employeeIndex;
         leaving = isLeaving;
         if (isLeaving)
         {
-            int yearRoundCount = (int)ClockOutAnimation.Eaten + 1;
+            int yearRoundCount = (int)ClockOutAnimation.Octopus + 1;
             int seasonalCount = season == Season.Winter ? 2 : season == Season.Fall ? 1 : 0;
             int pick = costumeRandom.Next(yearRoundCount + seasonalCount);
             clockOutAnimation = season == Season.Fall && pick == yearRoundCount
@@ -155,6 +160,14 @@ internal sealed class FishbowlClock : Button
         activeCue = null;
     }
 
+    private void PlayUfoCueIfDue(float progress)
+    {
+        if (ufoCuePlayed || !leaving || clockOutAnimation != ClockOutAnimation.Ufo ||
+            progress < UfoBeamStart || progress >= UfoBeamStart + 0.07f) return;
+        ufoCuePlayed = true;
+        PlayCue(ufoCue);
+    }
+
     private Season season;
 
     public void SetDate(DateTime localDate)
@@ -178,6 +191,8 @@ internal sealed class FishbowlClock : Button
         var assembly = typeof(FishbowlClock).Assembly;
         sharkCue = new SoundPlayer(assembly.GetManifestResourceStream("SharkCue.wav"));
         sleighCue = new SoundPlayer(assembly.GetManifestResourceStream("SleighBells.wav"));
+        ufoCue = new SoundPlayer(assembly.GetManifestResourceStream("UfoBeam.wav"));
+        ufoCue.LoadAsync();
         DoubleBuffered = true;
         animation.Tick += (sender, args) => Invalidate();
     }
@@ -216,14 +231,17 @@ internal sealed class FishbowlClock : Button
             StopCue();
             sharkCue.Stream.Dispose();
             sleighCue.Stream.Dispose();
+            ufoCue.Stream.Dispose();
             sharkCue.Dispose();
             sleighCue.Dispose();
+            ufoCue.Dispose();
         }
     }
 
     protected override void OnPaint(PaintEventArgs args)
     {
         DrawScene(args.Graphics, (float)swimming.Elapsed.TotalSeconds);
+        if (transition.IsRunning) PlayUfoCueIfDue((float)transition.Elapsed.TotalSeconds / 4.5f);
     }
 
     private void DrawScene(Graphics canvas, float time)
@@ -331,6 +349,7 @@ internal sealed class FishbowlClock : Button
                 canvas.FillEllipse(pebbles, 223 + index * 31, 454 + index % 3 * 9, 14 + index % 4 * 3, 5 + index % 3);
         }
 
+        DrawOctopusRock(canvas);
         switch (current)
         {
             case Season.Winter: DrawChristmas(canvas, time); break;
@@ -1114,6 +1133,9 @@ internal sealed class FishbowlClock : Button
         bool dying = progress >= 0 && leaving &&
             (clockOutAnimation == ClockOutAnimation.Floats || (maskedStrike && progress >= MaskedDiverImpact));
         bool eaten = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Eaten;
+        bool beamedUp = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Ufo;
+        bool rocketRide = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Rocket;
+        bool octopusGrab = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Octopus;
         bool hookedByCane = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.CandyCane;
         bool hitByPresent = progress >= 0 && leaving && clockOutAnimation == ClockOutAnimation.Present;
         bool winterArrival = progress >= 0 && IsWinterArrival(index, leaving);
@@ -1184,6 +1206,48 @@ internal sealed class FishbowlClock : Button
                 alpha = (int)(255 * (1 - gulp));
                 tail = (float)Math.Sin(progress * 90) * 6;
             }
+            else if (beamedUp)
+            {
+                DrawUfo(canvas, progress);
+                if (progress >= 0.73f) return;
+                float pull = Unit((progress - 0.28f) / 0.15f);
+                float lift = Unit((progress - 0.34f) / 0.39f);
+                float rise = lift * lift * (3 - 2 * lift);
+                x += (400 - x) * pull * pull * (3 - 2 * pull);
+                y += (122 - y) * rise;
+                rotation = -23 * direction * rise;
+                tail = 6 * (float)Math.Sin(progress * 85 + offset);
+                size *= 1 - 0.48f * rise;
+                alpha = (int)(255 * (1 - Unit((progress - 0.61f) / 0.12f)));
+            }
+            else if (rocketRide)
+            {
+                DrawFishRocket(canvas, bowl, progress);
+                PointF cockpit = RocketPosition(progress);
+                float board = Unit((progress - 0.28f) / 0.15f);
+                board = board * board * (3 - 2 * board);
+                x += (cockpit.X - x) * board;
+                y += (cockpit.Y - y) * board;
+                size *= 1 - 0.48f * board;
+                rotation = RocketTilt(progress) * board;
+                tail *= 1 - board;
+            }
+            else if (octopusGrab)
+            {
+                DrawOctopus(canvas, bowl, progress);
+                float vanish = OctopusEase((progress - 0.64f) / 0.17f);
+                if (vanish >= 1) return;
+                PointF octopus = OctopusPosition(progress);
+                float grab = OctopusEase((progress - 0.22f) / 0.26f);
+                float escape = OctopusEscape(progress);
+                x += direction * 17 * (float)Math.Sin(progress * 6) * (1 - grab);
+                y += 6 * (float)Math.Sin(progress * 14) * (1 - grab);
+                x += (octopus.X - 113 - x) * grab;
+                y += (octopus.Y - 63 + 28 * escape - y) * grab;
+                rotation = (-19 + 14 * (float)Math.Sin((progress - 0.34f) * 23) * (1 - escape)) * grab;
+                tail = (float)Math.Sin(progress * 117) * (4 + 5 * grab) * (1 - vanish);
+                alpha = (int)(255 * (1 - vanish));
+            }
             else if (leaving)
             {
                 float seconds = progress * 6f;
@@ -1251,7 +1315,8 @@ internal sealed class FishbowlClock : Button
             }
         }
         GraphicsState transform = canvas.Save();
-        if (progress < 0 || dying || maskedStrike || eaten || hitByPresent || winterArrival ||
+        if (progress < 0 || dying || maskedStrike || eaten || hitByPresent || winterArrival || octopusGrab ||
+            (rocketRide && progress < RocketLaunch) ||
             (!leaving && progress * 4.5f >= (index == supervisorFish ? 2.6f : 1.15f)))
             canvas.SetClip(bowl, CombineMode.Intersect);
         canvas.TranslateTransform(x, y);
@@ -1311,6 +1376,8 @@ internal sealed class FishbowlClock : Button
         if (index == supervisorFish) DrawCrown(canvas, bodyHeight, alpha);
         else if (dressed) DrawCostume(canvas, bodyHeight, alpha);
         canvas.Restore(transform);
+
+        if (rocketRide) DrawRocketCanopy(canvas, bowl, progress);
 
         if (maskedStrike)
         {
@@ -1416,6 +1483,427 @@ internal sealed class FishbowlClock : Button
             }
         }
         canvas.Restore(clipped);
+    }
+
+    private static PointF RocketPosition(float progress)
+    {
+        float arrival = Unit(progress / 0.25f);
+        float launch = Unit((progress - RocketLaunch) / (1 - RocketLaunch));
+        float hover = (float)Math.Sin(progress * 24) * 4 * (1 - launch);
+        return new PointF(-64 + 464 * (1 - (1 - arrival) * (1 - arrival)) + 233 * launch * launch - 38 * launch,
+            350 + hover - 535 * launch * (0.37f + 0.63f * launch));
+    }
+
+    private static float RocketTilt(float progress)
+    {
+        float ignition = Unit((progress - RocketLaunch) / 0.31f);
+        return -12 * (1 - Unit(progress / 0.25f)) + 32 * ignition -
+            9 * (float)Math.Sin(ignition * Math.PI * 2);
+    }
+
+    private static void DrawFishRocket(Graphics canvas, GraphicsPath bowl, float progress)
+    {
+        PointF cockpit = RocketPosition(progress);
+        GraphicsState position = canvas.Save();
+        if (progress < RocketLaunch) canvas.SetClip(bowl, CombineMode.Intersect);
+        if (progress >= RocketLaunch)
+        {
+            for (int bubble = 18; bubble >= 0; bubble--)
+            {
+                float past = progress - bubble * 0.013f;
+                if (past < RocketLaunch) continue;
+                PointF exhaust = RocketPosition(past);
+                float spiral = (float)Math.Sin(bubble * 0.65f - progress * 42);
+                int opacity = (int)((216 - 9 * bubble) * (1 - Unit((progress - 0.89f) / 0.11f)));
+                using (var ring = new Pen(Color.FromArgb(opacity, 168, 246, 255), 1.9f))
+                using (var glint = new SolidBrush(Color.FromArgb(opacity, 246, 255, 255)))
+                {
+                    float diameter = 5 + bubble * 0.8f;
+                    float x = exhaust.X - RocketTilt(past) + spiral * (8 + 1.7f * bubble);
+                    float y = exhaust.Y + 64 + bubble;
+                    canvas.DrawEllipse(ring, x, y, diameter, diameter);
+                    canvas.FillEllipse(glint, x + 2, y + 2, 2.5f, 2.5f);
+                }
+            }
+            float breach = Unit((progress - 0.76f) / 0.12f);
+            if (breach > 0 && breach < 1)
+            {
+                float width = 36 + 140 * breach;
+                using (var ripple = new Pen(Color.FromArgb((int)(165 * (1 - breach)), 204, 254, 255), 2.3f))
+                    canvas.DrawEllipse(ripple, 450 - width / 2, 144 - 4 * breach, width, 8 + 8 * breach);
+            }
+        }
+        canvas.TranslateTransform(cockpit.X, cockpit.Y);
+        canvas.RotateTransform(RocketTilt(progress));
+        using (var outline = new Pen(Color.FromArgb(24, 43, 66), 2.5f) { LineJoin = LineJoin.Round })
+        using (var shell = new LinearGradientBrush(new Rectangle(-34, -76, 68, 128),
+            Color.FromArgb(255, 251, 222), Color.FromArgb(120, 167, 189), LinearGradientMode.Horizontal))
+        using (var red = new LinearGradientBrush(new Rectangle(-45, -76, 90, 135),
+            Color.FromArgb(255, 109, 83), Color.FromArgb(162, 30, 67), LinearGradientMode.Horizontal))
+        using (var cockpitInterior = new LinearGradientBrush(new Rectangle(-29, -20, 58, 40),
+            Color.FromArgb(10, 32, 53), Color.FromArgb(39, 93, 107), LinearGradientMode.Vertical))
+        using (var gold = new SolidBrush(Color.FromArgb(255, 199, 104)))
+        using (var metal = new SolidBrush(Color.FromArgb(46, 74, 99)))
+        using (var shine = new Pen(Color.FromArgb(206, 255, 247, 210), 2) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var hull = new GraphicsPath())
+        using (var fins = new GraphicsPath())
+        {
+            if (progress >= RocketLaunch)
+            {
+                float length = 32 + 9 * (float)Math.Sin(progress * 165);
+                using (var exhaust = new SolidBrush(Color.FromArgb(180, 58, 237, 244)))
+                using (var core = new SolidBrush(Color.FromArgb(242, 236, 255, 232)))
+                {
+                    canvas.FillPolygon(exhaust, new[] { new PointF(-14, 55), new PointF(14, 55),
+                        new PointF(9, 71), new PointF(0, 62 + length), new PointF(-8, 72) });
+                    canvas.FillPolygon(core, new[] { new PointF(-8, 55), new PointF(8, 55), new PointF(0, 59 + length * 0.56f) });
+                }
+            }
+            fins.AddBezier(-24, 12, -39, 22, -47, 46, -43, 59);
+            fins.AddLine(-43, 59, -17, 46);
+            fins.AddLine(-17, 46, 17, 46);
+            fins.AddLine(17, 46, 43, 59);
+            fins.AddBezier(43, 59, 47, 46, 39, 22, 24, 12);
+            fins.CloseFigure();
+            canvas.FillPath(red, fins);
+            canvas.DrawPath(outline, fins);
+            canvas.DrawLine(shine, -39, 49, -29, 43);
+            canvas.DrawLine(shine, 29, 43, 39, 49);
+
+            canvas.FillEllipse(metal, -18, 41, 36, 23);
+            canvas.DrawEllipse(outline, -18, 41, 36, 23);
+            canvas.FillRectangle(gold, -16, 53, 32, 4);
+            hull.AddBezier(0, -76, -36, -60, -42, -4, -26, 43);
+            hull.AddBezier(-26, 43, -17, 51, 17, 51, 26, 43);
+            hull.AddBezier(26, 43, 42, -4, 36, -60, 0, -76);
+            hull.CloseFigure();
+            canvas.FillPath(shell, hull);
+            GraphicsState nose = canvas.Save();
+            canvas.SetClip(hull, CombineMode.Intersect);
+            canvas.FillEllipse(red, -43, -90, 86, 56);
+            canvas.FillRectangle(red, -36, 31, 72, 18);
+            canvas.FillRectangle(gold, -36, 29, 72, 3);
+            canvas.Restore(nose);
+            canvas.DrawPath(outline, hull);
+            canvas.DrawBezier(shine, -6, -64, -12, -59, -16, -54, -19, -48);
+            canvas.FillEllipse(metal, -33, -25, 66, 50);
+            canvas.FillEllipse(gold, -30, -22, 60, 44);
+            canvas.FillEllipse(cockpitInterior, -27, -19, 54, 38);
+            canvas.FillEllipse(gold, -8, 35, 4, 4);
+            canvas.FillEllipse(gold, -2, 35, 4, 4);
+            canvas.FillEllipse(gold, 4, 35, 4, 4);
+        }
+        canvas.Restore(position);
+    }
+
+    private static void DrawRocketCanopy(Graphics canvas, GraphicsPath bowl, float progress)
+    {
+        PointF cockpit = RocketPosition(progress);
+        GraphicsState position = canvas.Save();
+        if (progress < RocketLaunch) canvas.SetClip(bowl, CombineMode.Intersect);
+        canvas.TranslateTransform(cockpit.X, cockpit.Y);
+        canvas.RotateTransform(RocketTilt(progress));
+
+        // Foreshorten the lid as it rotates around the fixed hinge at its top edge.
+        float open = Unit((progress - 0.195f) / 0.08f);
+        float close = Unit((progress - 0.44f) / 0.08f);
+        float swing = open * open * (3 - 2 * open) - close * close * (3 - 2 * close);
+        float projection = (float)Math.Cos(swing * 160 * Math.PI / 180);
+        float centerY = -19 + 19 * projection;
+        float halfHeight = Math.Max(1, 19 * Math.Abs(projection));
+        float lip = -19 + 38 * projection;
+        using (var belt = new Pen(Color.FromArgb(235, 26, 53, 74), 3.5f))
+        using (var brass = new SolidBrush(Color.FromArgb(255, 208, 97)))
+        using (var hinge = new SolidBrush(Color.FromArgb(42, 69, 91)))
+        using (var rim = new Pen(Color.FromArgb(229, 172, 88), 2.2f))
+        using (var glass = new SolidBrush(Color.FromArgb(55, 103, 223, 242)))
+        using (var reflection = new Pen(Color.FromArgb(200, 213, 255, 250), 1.8f)
+            { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            if (progress >= 0.435f)
+            {
+                canvas.DrawLine(belt, -7, -9, 1, 9);
+                canvas.FillRectangle(brass, -5, -3, 5, 5);
+            }
+            canvas.FillEllipse(glass, -27, centerY - halfHeight, 54, 2 * halfHeight);
+            canvas.DrawEllipse(rim, -27, centerY - halfHeight, 54, 2 * halfHeight);
+            if (halfHeight > 4)
+                canvas.DrawArc(reflection, -23, centerY - halfHeight + 3, 46, 2 * halfHeight - 6,
+                    projection > 0 ? 209 : 112, 60);
+            canvas.FillRectangle(hinge, -6, lip - 2, 12, 4);
+            canvas.FillRectangle(brass, -3, lip - 1, 6, 2);
+            canvas.FillRectangle(hinge, -11, -23, 22, 7);
+            canvas.FillRectangle(brass, -8, -21, 16, 2);
+        }
+        canvas.Restore(position);
+    }
+
+    private static float OctopusEase(float progress)
+    {
+        float amount = Unit(progress);
+        return amount * amount * (3 - 2 * amount);
+    }
+
+    private static PointF OctopusPosition(float progress)
+    {
+        float peek = OctopusEase((progress - 0.04f) / 0.21f);
+        float glide = OctopusEase((progress - 0.13f) / 0.29f);
+        float escape = OctopusEscape(progress);
+        float lift = 16 * (float)Math.Sin(glide * Math.PI);
+        return new PointF(544 + 11 * peek - 85 * glide + 184 * escape,
+            515 - 99 * peek - 37 * glide - lift + 124 * escape + 3 * (float)Math.Sin(progress * 13));
+    }
+
+    private static float OctopusEscape(float progress)
+    {
+        return OctopusEase((progress - 0.49f) / 0.48f);
+    }
+
+    private static GraphicsPath OctopusRockShape()
+    {
+        var rock = new GraphicsPath();
+        rock.AddPolygon(new[] { new Point(493, 447), new Point(503, 410), new Point(519, 381),
+            new Point(547, 360), new Point(577, 370), new Point(599, 402), new Point(609, 443),
+            new Point(594, 455), new Point(527, 461) });
+        return rock;
+    }
+
+    private static void DrawOctopusRock(Graphics canvas)
+    {
+        using (var shape = OctopusRockShape())
+        using (var stone = new LinearGradientBrush(shape.GetBounds(), Color.FromArgb(107, 133, 144),
+            Color.FromArgb(40, 58, 75), LinearGradientMode.Vertical))
+        using (var light = new SolidBrush(Color.FromArgb(95, 152, 175, 179)))
+        using (var shadow = new SolidBrush(Color.FromArgb(100, 34, 49, 66)))
+        using (var seam = new Pen(Color.FromArgb(90, 30, 52, 65), 2))
+        {
+            canvas.FillPath(stone, shape);
+            canvas.FillPolygon(light, new[] { new Point(503, 410), new Point(519, 381), new Point(547, 360),
+                new Point(577, 370), new Point(555, 384), new Point(531, 388) });
+            canvas.FillPolygon(shadow, new[] { new Point(555, 384), new Point(577, 370), new Point(599, 402),
+                new Point(609, 443), new Point(594, 455), new Point(556, 445), new Point(570, 414) });
+            canvas.DrawLines(seam, new[] { new Point(531, 388), new Point(550, 410), new Point(541, 428), new Point(556, 445) });
+            canvas.DrawLines(seam, new[] { new Point(570, 414), new Point(584, 416), new Point(594, 434) });
+        }
+    }
+
+    private static void DrawTaperedOctopusArm(Graphics canvas, Brush skin, Pen edge, PointF root,
+        PointF shoulder, PointF curl, PointF tip)
+    {
+        const int steps = 14;
+        var profile = new PointF[2 * (steps + 1)];
+        for (int sample = 0; sample <= steps; sample++)
+        {
+            float t = (float)sample / steps;
+            float u = 1 - t;
+            float x = u * u * u * root.X + 3 * u * u * t * shoulder.X + 3 * u * t * t * curl.X + t * t * t * tip.X;
+            float y = u * u * u * root.Y + 3 * u * u * t * shoulder.Y + 3 * u * t * t * curl.Y + t * t * t * tip.Y;
+            float dx = u * u * (shoulder.X - root.X) + 2 * u * t * (curl.X - shoulder.X) + t * t * (tip.X - curl.X);
+            float dy = u * u * (shoulder.Y - root.Y) + 2 * u * t * (curl.Y - shoulder.Y) + t * t * (tip.Y - curl.Y);
+            float width = (1.15f + 6 * u) / Math.Max(0.1f, (float)Math.Sqrt(dx * dx + dy * dy));
+            profile[sample] = new PointF(x - dy * width, y + dx * width);
+            profile[profile.Length - 1 - sample] = new PointF(x + dy * width, y - dx * width);
+        }
+        canvas.FillPolygon(skin, profile);
+        canvas.DrawPolygon(edge, profile);
+    }
+
+    private static void DrawOctopus(Graphics canvas, GraphicsPath bowl, float progress)
+    {
+        if (progress < 0.04f) return;
+        PointF center = OctopusPosition(progress);
+        GraphicsState position = canvas.Save();
+        canvas.SetClip(bowl, CombineMode.Intersect);
+        if (progress < 0.34f) canvas.SetClip(new Rectangle(0, 0, 800, 460), CombineMode.Intersect);
+        using (var rock = OctopusRockShape())
+            canvas.SetClip(rock, CombineMode.Exclude);
+        canvas.TranslateTransform(center.X, center.Y);
+        var shadow = Color.FromArgb(69, 40, 52);
+        var skin = Color.FromArgb(155, 89, 81);
+        var underside = Color.FromArgb(203, 139, 112);
+        float reach = OctopusEase((progress - 0.24f) / 0.23f);
+        float curlAmount = OctopusEase((progress - 0.35f) / 0.13f) *
+            (1 - OctopusEase((progress - 0.78f) / 0.15f));
+        float escape = OctopusEscape(progress);
+        float tipY = -63 + 28 * escape;
+        using (var outline = new Pen(shadow, 16) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var arm = new Pen(skin, 13) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var light = new Pen(Color.FromArgb(85, underside), 3.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var suckers = new SolidBrush(underside))
+        using (var eyes = new SolidBrush(Color.FromArgb(198, 153, 103)))
+        using (var pupil = new SolidBrush(Color.FromArgb(32, 27, 35)))
+        using (var mottling = new SolidBrush(Color.FromArgb(55, 83, 46, 57)))
+        using (var mantle = new LinearGradientBrush(new Rectangle(-51, -73, 102, 108),
+            Color.FromArgb(184, 115, 91), Color.FromArgb(96, 56, 63), LinearGradientMode.ForwardDiagonal))
+        using (var edge = new Pen(shadow, 2))
+        using (var head = new GraphicsPath())
+        using (var armSkin = new SolidBrush(skin))
+        using (var curlStroke = new Pen(skin, 9) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var curlEdge = new Pen(shadow, 11) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        {
+            for (int index = 0; index < 7; index++)
+            {
+                float spread = index - 3;
+                float wave = (float)Math.Sin(progress * 13 + index * 1.08);
+                float startX = spread * 9;
+                float tipX = spread * (22 - 5 * escape) + 11 * wave - 27 * escape;
+                float endY = 45 - 6 * Math.Abs(spread) + 11 * wave + 10 * escape;
+                var start = new PointF(startX, 12);
+                var shoulder = new PointF(startX + spread * 6 - 11 * escape, 40 + wave * 5);
+                var curl = new PointF(tipX - spread * 7, endY + 13);
+                var tip = new PointF(tipX, endY);
+                DrawTaperedOctopusArm(canvas, armSkin, edge, start, shoulder, curl, tip);
+            }
+
+            var wrist = new PointF(-69 - 62 * reach, 32 + (tipY - 32) * reach);
+            var armRoot = new PointF(-27, 15);
+            var bend = new PointF(-70 - 42 * reach, 63 - 48 * reach);
+            var elbow = new PointF(wrist.X - 8 * (1 - reach), wrist.Y + 24);
+            canvas.DrawBezier(outline, armRoot, bend, elbow, wrist);
+            canvas.DrawBezier(arm, armRoot, bend, elbow, wrist);
+            canvas.DrawBezier(light, new PointF(armRoot.X, armRoot.Y - 3), new PointF(bend.X, bend.Y - 3),
+                new PointF(elbow.X, elbow.Y - 3), new PointF(wrist.X, wrist.Y - 3));
+            if (curlAmount >= 0.05f)
+            {
+                float arc = 218 * curlAmount;
+                canvas.DrawArc(curlEdge, wrist.X, wrist.Y - 20, 48, 40, 180, arc);
+                canvas.DrawArc(curlStroke, wrist.X, wrist.Y - 20, 48, 40, 180, arc);
+                for (int cup = 1; cup <= 4; cup++)
+                {
+                    float angle = (180 + arc * cup / 5) * (float)Math.PI / 180;
+                    float size = 2 + 2 * curlAmount;
+                    canvas.FillEllipse(suckers, wrist.X + 24 + 24 * (float)Math.Cos(angle) - size / 2,
+                        wrist.Y + 20 * (float)Math.Sin(angle) - size / 3, size, size * 0.72f);
+                }
+            }
+
+            head.AddBezier(-44, -11, -36, -28, -44, -65, -4, -70);
+            head.AddBezier(-4, -70, 30, -77, 54, -49, 45, -25);
+            head.AddBezier(45, -25, 38, -7, 26, 17, 1, 23);
+            head.AddBezier(1, 23, -26, 27, -51, 5, -44, -11);
+            canvas.FillPath(mantle, head);
+            canvas.DrawPath(edge, head);
+            for (int spot = 0; spot < 29; spot++)
+            {
+                float x = (spot * 29) % 64 - 26;
+                float y = (spot * 17) % 62 - 53;
+                if (head.IsVisible(x, y)) canvas.FillEllipse(mottling, x, y, 2 + spot % 3, 2 + spot % 2);
+            }
+            canvas.FillEllipse(pupil, -36, -25, 24, 17);
+            canvas.FillEllipse(eyes, -34, -23, 20, 13);
+            canvas.FillEllipse(pupil, -32, -19, 16, 5);
+            canvas.DrawBezier(edge, -37, -24, -33, -31, -22, -32, -13, -26);
+        }
+        canvas.Restore(position);
+
+        // Leave a drifting ink cloud behind the retreating octopus.
+        float ink = Unit((progress - 0.60f) / 0.36f);
+        float density = OctopusEase(ink / 0.28f) * (1 - OctopusEase((ink - 0.47f) / 0.53f));
+        if (density <= 0) return;
+        PointF release = OctopusPosition(0.64f);
+        GraphicsState cloud = canvas.Save();
+        canvas.SetClip(bowl, CombineMode.Intersect);
+        for (int puff = 0; puff < 10; puff++)
+        {
+            double angle = puff * 2.4;
+            float spread = (13 + 49 * ink) * (0.55f + 0.45f * (puff % 4) / 3);
+            float x = release.X - 100 + 36 * ink + (float)Math.Cos(angle) * spread;
+            float y = release.Y - 53 - 38 * ink + (float)Math.Sin(angle) * spread * 0.62f;
+            float radius = 18 + ink * 38 + puff % 3 * 5;
+            using (var mist = new GraphicsPath())
+            {
+                mist.AddEllipse(x - radius, y - radius * 0.65f, 2 * radius, 1.3f * radius);
+                using (var shade = new PathGradientBrush(mist))
+                {
+                    shade.CenterColor = Color.FromArgb((int)(179 * density), 35, 23, 68);
+                    shade.SurroundColors = new[] { Color.FromArgb(0, 35, 23, 68) };
+                    canvas.FillPath(shade, mist);
+                }
+            }
+        }
+        canvas.Restore(cloud);
+    }
+
+    private static void DrawUfo(Graphics canvas, float progress)
+    {
+        float arrival = Unit(progress / 0.25f);
+        float exit = Unit((progress - 0.76f) / 0.24f);
+        float x = -86 + 486 * (1 - (1 - arrival) * (1 - arrival)) + 490 * exit * exit;
+        float y = 108 + 4 * (float)Math.Sin(progress * 25) - 38 * exit;
+        float beamPower = Unit((progress - UfoBeamStart) / 0.10f) * (1 - Unit((progress - 0.70f) / 0.065f));
+        if (beamPower > 0)
+        {
+            float bottom = y + 14 + (438 - y - 14) * beamPower;
+            float width = 24 + 116 * beamPower;
+            using (var beam = new GraphicsPath())
+            using (var light = new LinearGradientBrush(new PointF(x, y + 10), new PointF(x, bottom + 1),
+                Color.FromArgb((int)(186 * beamPower), 149, 255, 211),
+                Color.FromArgb((int)(56 * beamPower), 105, 246, 191)))
+            using (var scan = new Pen(Color.FromArgb((int)(75 * beamPower), 212, 255, 232), 1.6f))
+            {
+                beam.AddPolygon(new[] { new PointF(x - 17, y + 10), new PointF(x + 17, y + 10),
+                    new PointF(x + width, bottom), new PointF(x - width, bottom) });
+                canvas.FillPath(light, beam);
+                GraphicsState clipped = canvas.Save();
+                canvas.SetClip(beam, CombineMode.Intersect);
+                for (float lineY = bottom - progress * 720 % 28; lineY > y + 12; lineY -= 28)
+                    canvas.DrawLine(scan, x - width, lineY, x + width, lineY);
+                canvas.Restore(clipped);
+            }
+        }
+
+        GraphicsState position = canvas.Save();
+        canvas.TranslateTransform(x, y);
+        canvas.RotateTransform(-10 * (1 - arrival) - 12 * exit);
+        using (var shadow = new SolidBrush(Color.FromArgb(39, 39, 82)))
+        using (var hull = new LinearGradientBrush(new Rectangle(-74, -19, 148, 41),
+            Color.FromArgb(199, 212, 255), Color.FromArgb(101, 101, 164), 90))
+        using (var dome = new LinearGradientBrush(new Rectangle(-34, -44, 68, 43),
+            Color.FromArgb(191, 255, 248), Color.FromArgb(57, 146, 166), 90))
+        using (var glassTint = new SolidBrush(Color.FromArgb(33, 209, 255, 251)))
+        using (var glassGlint = new Pen(Color.FromArgb(228, 253, 255), 2.8f) { StartCap = LineCap.Round })
+        using (var lamp = new SolidBrush(Color.FromArgb(169, 255, 214)))
+        using (var others = new SolidBrush(Color.FromArgb(151, 161, 224)))
+        {
+            canvas.FillEllipse(shadow, -73, -11, 146, 34);
+            canvas.FillEllipse(hull, -73, -16, 146, 33);
+            canvas.FillEllipse(dome, -34, -44, 68, 44);
+            DrawAlienPilot(canvas, progress);
+            canvas.FillEllipse(glassTint, -34, -44, 68, 44);
+            canvas.DrawArc(glassGlint, -27, -38, 50, 32, 205, 64);
+            canvas.FillEllipse(shadow, -26, 8, 52, 16);
+            if (beamPower > 0) canvas.FillEllipse(lamp, -17, 12, 34, 9);
+            int lit = (int)(progress * 46) % 7;
+            for (int index = 0; index < 7; index++)
+                canvas.FillEllipse(index == lit ? lamp : others, -55 + index * 17, 2, 8, 5);
+        }
+        canvas.Restore(position);
+    }
+
+    private static void DrawAlienPilot(Graphics canvas, float progress)
+    {
+        float bob = (float)Math.Sin(progress * 22) * 1.3f;
+        int eyeHeight = progress >= 0.46f && progress < 0.485f ? 2 : 7;
+        using (var suit = new SolidBrush(Color.FromArgb(94, 64, 151)))
+        using (var skin = new SolidBrush(Color.FromArgb(153, 231, 88)))
+        using (var dark = new SolidBrush(Color.FromArgb(31, 52, 79)))
+        using (var panel = new SolidBrush(Color.FromArgb(64, 81, 115)))
+        using (var buttons = new SolidBrush(Color.FromArgb(255, 224, 122)))
+        using (var antenna = new Pen(skin.Color, 1.7f) { EndCap = LineCap.Round })
+        using (var smile = new Pen(dark.Color, 1.3f) { EndCap = LineCap.Round })
+        {
+            canvas.FillEllipse(suit, -12, -21, 24, 17);
+            canvas.DrawLine(antenna, 3, -33 + bob, 6, -41 + bob);
+            canvas.FillEllipse(skin, 4, -43 + bob, 5, 4);
+            canvas.FillEllipse(skin, -12, -37 + bob, 24, 22);
+            canvas.FillEllipse(dark, -8, -30 + bob, 5, eyeHeight);
+            canvas.FillEllipse(dark, 3, -30 + bob, 5, eyeHeight);
+            canvas.DrawArc(smile, -3, -25 + bob, 6, 5, 16, 148);
+            canvas.FillEllipse(panel, -20, -12, 40, 9);
+            canvas.FillEllipse(skin, -13, -13, 6, 5);
+            canvas.FillEllipse(skin, 7, -13, 6, 5);
+            canvas.FillEllipse(buttons, -2, -9, 4, 2.5f);
+        }
     }
 
     private static void DrawMaskedDiver(Graphics canvas, GraphicsPath bowl, float preyX, float preyY, float progress)
