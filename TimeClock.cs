@@ -20,8 +20,8 @@ using System.Xml.Serialization;
 
 [assembly: AssemblyTitle("ClockIt!")]
 [assembly: AssemblyProduct("ClockIt!")]
-[assembly: AssemblyVersion("1.0.23.0")]
-[assembly: AssemblyFileVersion("1.0.23.0")]
+[assembly: AssemblyVersion("1.0.24.0")]
+[assembly: AssemblyFileVersion("1.0.24.0")]
 
 public class Employee
 {
@@ -805,9 +805,12 @@ internal sealed class TimeClock : Form, IMessageFilter
     private void ShowSupervisorPanel()
     {
         bool restartingForUpdate = false;
-        using (var dialog = SupervisorDialog("Supervisor timesheets", 760, 594))
+        using (var dialog = SupervisorDialog("Employee profiles", 760, 626))
+        using (var profileNameFont = new Font("Segoe UI", 17, FontStyle.Bold))
+        using (var profileHoursFont = new Font("Segoe UI", 16, FontStyle.Bold))
+        using (var profileTimer = new System.Windows.Forms.Timer { Interval = 1000 })
         {
-            var layout = DialogLayout(dialog, 48, 0, 45, 44, 44);
+            var layout = DialogLayout(dialog, 48, 88, 0, 45, 44, 44);
             var tools = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             var picker = new ComboBox();
             ConfigureEmployeePicker(picker);
@@ -829,16 +832,64 @@ internal sealed class TimeClock : Form, IMessageFilter
             };
             tools.Controls.Add(new Label { Text = "Employee", AutoSize = true, Margin = new Padding(0, 7, 6, 0) });
             tools.Controls.Add(picker);
+            var profile = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill, BackColor = Surface, Padding = new Padding(12, 6, 12, 8),
+                ColumnCount = 2, RowCount = 2
+            };
+            profile.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58));
+            profile.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42));
+            profile.RowStyles.Add(new RowStyle(SizeType.Percent, 62));
+            profile.RowStyles.Add(new RowStyle(SizeType.Percent, 38));
+            var profileName = new Label
+            {
+                Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true, Font = profileNameFont
+            };
+            var profileStatus = new Label { Dock = DockStyle.Fill, ForeColor = Muted, TextAlign = ContentAlignment.TopLeft };
+            var profileHours = new Label
+            {
+                Dock = DockStyle.Fill, ForeColor = Accent, TextAlign = ContentAlignment.MiddleRight,
+                Font = profileHoursFont, AccessibleName = "Hours worked this week"
+            };
+            var profilePeriod = new Label { Dock = DockStyle.Fill, ForeColor = Muted, TextAlign = ContentAlignment.TopRight };
+            profile.Controls.Add(profileName, 0, 0);
+            profile.Controls.Add(profileStatus, 0, 1);
+            profile.Controls.Add(profileHours, 1, 0);
+            profile.Controls.Add(profilePeriod, 1, 1);
             var grid = TimesheetGrid("Clock in", "Clock out", "Break time", "Time worked", "Shift type");
             grid.AccessibleName = "Employee timesheet";
             grid.Columns[0].FillWeight = grid.Columns[1].FillWeight = 130;
             var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, Padding = new Padding(0, 7, 0, 0), WrapContents = false };
 
+            Action refreshTotal = () =>
+            {
+                int index = selectedIndex();
+                if (index < 0)
+                {
+                    profileHours.Text = profilePeriod.Text = "";
+                    return;
+                }
+                DateTime now = DateTime.UtcNow;
+                DateTime monday = StartOfWeek(now.ToLocalTime());
+                profileHours.Text = Duration(WorkedThisWeek(employees[index], now));
+                profilePeriod.Text = "Worked this week · " + monday.ToString("MMM d") + "–" + monday.AddDays(6).ToString("MMM d");
+            };
             Action refresh = () =>
             {
                 grid.Rows.Clear();
-                if (picker.SelectedIndex < 0) return;
-                var shifts = employees[selectedIndex()].Shifts;
+                int employeeIndex = selectedIndex();
+                refreshTotal();
+                if (employeeIndex < 0)
+                {
+                    profileName.Text = "Select an employee";
+                    profileStatus.Text = "";
+                    return;
+                }
+                Employee employee = employees[employeeIndex];
+                var shifts = employee.Shifts;
+                profileName.Text = SupervisorEmployeeName(employee);
+                profileStatus.Text = employee.Inactive ? "Inactive employee"
+                    : shifts.Any(shift => !shift.End.HasValue) ? "Clocked in" : "Clocked out";
                 DateTime now = DateTime.UtcNow;
                 foreach (int index in Enumerable.Range(0, shifts.Count).OrderByDescending(i => shifts[i].Start))
                 {
@@ -911,9 +962,10 @@ internal sealed class TimeClock : Form, IMessageFilter
             editButton.Enabled = delete.Enabled = addShift.Enabled = setPin.Enabled = changeStatus.Enabled = false;
             reloadPicker(-1);
             layout.Controls.Add(tools, 0, 0);
-            layout.Controls.Add(grid, 0, 1);
-            layout.Controls.Add(footer, 0, 2);
-            layout.Controls.Add(settings, 0, 3);
+            layout.Controls.Add(profile, 0, 1);
+            layout.Controls.Add(grid, 0, 2);
+            layout.Controls.Add(footer, 0, 3);
+            layout.Controls.Add(settings, 0, 4);
             var nameSettings = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
             AddDialogButton(nameSettings, "Set supervisor name", 180, false, () =>
             {
@@ -924,7 +976,9 @@ internal sealed class TimeClock : Form, IMessageFilter
             var inactiveToggle = new CheckBox { Text = "Show removed employees", AutoSize = true, Margin = new Padding(12, 10, 0, 0) };
             inactiveToggle.CheckedChanged += (sender, args) => { int index = selectedIndex(); showInactive = inactiveToggle.Checked; reloadPicker(index); };
             nameSettings.Controls.Add(inactiveToggle);
-            layout.Controls.Add(nameSettings, 0, 4);
+            layout.Controls.Add(nameSettings, 0, 5);
+            profileTimer.Tick += (sender, args) => refreshTotal();
+            profileTimer.Start();
             dialog.ShowDialog(this);
         }
         if (restartingForUpdate) Close();

@@ -6,7 +6,7 @@ ClockIt! is a native Windows desktop time clock for a shared workstation or tabl
 
 Download the Windows executable from [Releases](../../releases) and open it. On first launch, the person setting up the workstation creates a private four-digit supervisor PIN. Enter that PIN on the main PIN pad to clock in or out as Supervisor. The **Supervisor menu** button on that screen opens timesheets and settings. The gear in the bottom-right corner of the PIN pad also opens the menu after PIN verification.
 
-The supervisor panel lets you review timesheets, add or correct shifts, and delete mistaken entries. **Weekly export** previews completed shifts and employee totals, flags open shifts, and lets you save a PDF. A supervisor can also edit a shift directly from the preview.
+Select an employee in the supervisor panel to see their clock status, current-week hours, and shift history. The Monday–Sunday total includes time worked on open shifts and deducts unpaid breaks. The panel also lets you add, correct, or delete shifts. **Weekly export** previews completed shifts and employee totals, flags open shifts, and lets you save a PDF.
 
 Select **Set supervisor name** in the supervisor panel to show the supervisor's name on their clock screen and payroll reports. Existing shifts and the supervisor PIN stay with the same account.
 
