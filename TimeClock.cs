@@ -20,8 +20,8 @@ using System.Xml.Serialization;
 
 [assembly: AssemblyTitle("ClockIt!")]
 [assembly: AssemblyProduct("ClockIt!")]
-[assembly: AssemblyVersion("1.0.24.0")]
-[assembly: AssemblyFileVersion("1.0.24.0")]
+[assembly: AssemblyVersion("1.0.25.0")]
+[assembly: AssemblyFileVersion("1.0.25.0")]
 
 public class Employee
 {
@@ -94,6 +94,7 @@ public class ScheduledPayrollDelivery
 {
     public DateTime WeekStarting { get; set; }
     public string Result { get; set; }
+    public DateTime? RetryAfterUtc { get; set; }
 }
 
 internal sealed class TimeClock : Form, IMessageFilter
@@ -135,6 +136,7 @@ internal sealed class TimeClock : Form, IMessageFilter
     private string payrollScheduleError;
     private bool payrollDeliveryUnreadable;
     private bool scheduledPayrollSending;
+    private bool manualPayrollSending;
     private readonly Stopwatch inactivity = Stopwatch.StartNew();
     private ClockItUpdater.Update startupUpdate;
     private bool manualUpdateChecked;
@@ -1259,14 +1261,30 @@ internal sealed class TimeClock : Form, IMessageFilter
             send = AddDialogButton(actions, "Send to payroll", 151, true, async () =>
             {
                 if (sending || email == null || report.Rows.Count == 0) return;
+                if (scheduledPayrollSending)
+                {
+                    feedback.Text = "Automatic payroll is sending. Check its delivery status before sending again.";
+                    return;
+                }
 
-                sending = true;
+                sending = manualPayrollSending = true;
                 weekStart.Enabled = edit.Enabled = savePdf.Enabled = send.Enabled = close.Enabled = false;
                 feedback.Text = "Sending through Gmail…";
                 try
                 {
                     await Task.Run(() => SendPayrollReport(email, report));
                     feedback.Text = "Gmail accepted the report for delivery.";
+                    DateTime? dueWeek = ScheduledPayrollWeek(scheduledPayrollEmail, DateTime.Now);
+                    if (!payrollDeliveryUnreadable && dueWeek == report.FirstDay &&
+                        string.Equals(email.Recipient, scheduledPayrollEmail.Recipient, StringComparison.OrdinalIgnoreCase))
+                    {
+                        try { SavePayrollDelivery(report.FirstDay, "Gmail accepted the manually sent report."); }
+                        catch (Exception)
+                        {
+                            payrollScheduleError = "Manual payroll was sent, but ClockIt could not save its delivery status.";
+                            feedback.Text = payrollScheduleError;
+                        }
+                    }
                 }
                 catch (Exception error)
                 {
@@ -1274,7 +1292,7 @@ internal sealed class TimeClock : Form, IMessageFilter
                 }
                 finally
                 {
-                    sending = false;
+                    sending = manualPayrollSending = false;
                     weekStart.Enabled = savePdf.Enabled = send.Enabled = close.Enabled = true;
                     edit.Enabled = selectedShift() != null;
                 }
@@ -1506,20 +1524,40 @@ internal sealed class TimeClock : Form, IMessageFilter
         }
     }
 
-    private void SavePayrollDelivery(DateTime week, string result)
+    private void SavePayrollDelivery(DateTime week, string result, DateTime? retryAfterUtc = null)
     {
-        var delivery = new ScheduledPayrollDelivery { WeekStarting = week, Result = result };
+        var delivery = new ScheduledPayrollDelivery { WeekStarting = week, Result = result, RetryAfterUtc = retryAfterUtc };
         WriteAtomically(payrollDeliveryPath, stream => new XmlSerializer(typeof(ScheduledPayrollDelivery)).Serialize(stream, delivery));
         payrollDelivery = delivery;
         payrollScheduleError = null;
     }
 
+    private static bool PayrollCanAttempt(ScheduledPayrollDelivery delivery, DateTime week, DateTime utcNow)
+    {
+        return delivery == null || delivery.WeekStarting < week ||
+            (delivery.WeekStarting == week && delivery.RetryAfterUtc.HasValue && delivery.RetryAfterUtc.Value <= utcNow);
+    }
+
+    private static bool RetryablePayrollFailure(Exception error)
+    {
+        var smtp = error as SmtpException;
+        if (smtp != null && (int)smtp.StatusCode >= 400 && (int)smtp.StatusCode < 500) return true;
+        for (Exception cause = error; cause != null; cause = cause.InnerException)
+        {
+            var socket = cause as System.Net.Sockets.SocketException;
+            if (socket != null && (socket.SocketErrorCode == System.Net.Sockets.SocketError.ConnectionRefused ||
+                socket.SocketErrorCode == System.Net.Sockets.SocketError.HostNotFound ||
+                socket.SocketErrorCode == System.Net.Sockets.SocketError.TryAgain)) return true;
+        }
+        return false;
+    }
+
     private async void CheckScheduledPayroll()
     {
-        if (scheduledPayrollSending || payrollDeliveryUnreadable) return;
+        if (scheduledPayrollSending || manualPayrollSending || payrollDeliveryUnreadable) return;
         PayrollEmailSettings settings = scheduledPayrollEmail;
         DateTime? dueWeek = ScheduledPayrollWeek(settings, DateTime.Now);
-        if (!dueWeek.HasValue || (payrollDelivery != null && payrollDelivery.WeekStarting >= dueWeek.Value)) return;
+        if (!dueWeek.HasValue || !PayrollCanAttempt(payrollDelivery, dueWeek.Value, DateTime.UtcNow)) return;
 
         scheduledPayrollSending = true;
         try
@@ -1527,23 +1565,35 @@ internal sealed class TimeClock : Form, IMessageFilter
             WeeklyPayrollReport report = BuildWeeklyReport(employees, dueWeek.Value);
             if (report.Rows.Count == 0)
             {
-                SavePayrollDelivery(dueWeek.Value, "No completed shifts. No email sent.");
+                if (report.OpenShifts > 0)
+                    SavePayrollDelivery(dueWeek.Value, "No completed shifts yet. ClockIt will check again in 15 minutes.",
+                        DateTime.UtcNow.AddMinutes(15));
+                else
+                    SavePayrollDelivery(dueWeek.Value, "No completed shifts. No email sent.");
                 return;
             }
 
             // Record the attempt before SMTP, which can accept a message without the app seeing a reply.
             SavePayrollDelivery(dueWeek.Value, "Delivery unconfirmed. Check the recipient’s inbox before resending.");
-            string result;
             try
             {
                 await Task.Run(() => SendPayrollReport(settings, report));
-                result = "Gmail accepted the scheduled report.";
             }
             catch (Exception error)
             {
-                result = GmailSendError(error) + " Check the inbox before resending.";
+                if (RetryablePayrollFailure(error))
+                {
+                    DateTime retryAfter = DateTime.UtcNow.AddMinutes(15);
+                    SavePayrollDelivery(dueWeek.Value, "Gmail delivery deferred. Next try after " +
+                        retryAfter.ToLocalTime().ToString("MMM d, h:mm tt") + ".", retryAfter);
+                }
+                else
+                {
+                    SavePayrollDelivery(dueWeek.Value, GmailSendError(error));
+                }
+                return;
             }
-            SavePayrollDelivery(dueWeek.Value, result);
+            SavePayrollDelivery(dueWeek.Value, "Gmail accepted the scheduled report.");
         }
         catch (Exception error)
         {
