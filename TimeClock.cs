@@ -20,8 +20,8 @@ using System.Xml.Serialization;
 
 [assembly: AssemblyTitle("ClockIt!")]
 [assembly: AssemblyProduct("ClockIt!")]
-[assembly: AssemblyVersion("1.0.25.0")]
-[assembly: AssemblyFileVersion("1.0.25.0")]
+[assembly: AssemblyVersion("1.0.26.0")]
+[assembly: AssemblyFileVersion("1.0.26.0")]
 
 public class Employee
 {
@@ -319,6 +319,7 @@ internal sealed class TimeClock : Form, IMessageFilter
         Activated += (sender, args) => inactivity.Restart();
         Shown += async (sender, args) =>
         {
+            ClockItUpdater.AcknowledgeStartup();
             employeePin.Focus();
             Application.AddMessageFilter(this);
             RunFirstTimeSetup();
@@ -330,7 +331,8 @@ internal sealed class TimeClock : Form, IMessageFilter
                 payrollTimer.Start();
                 CheckScheduledPayroll();
             }
-            if (!IsDisposed && !manualUpdateChecked) await CheckForStartupUpdateAsync();
+            if (!IsDisposed && !manualUpdateChecked && Environment.GetEnvironmentVariable("CLOCKIT_SKIP_STARTUP_UPDATE") != "1")
+                await CheckForStartupUpdateAsync();
         };
         FormClosed += (sender, args) =>
         {
@@ -977,6 +979,7 @@ internal sealed class TimeClock : Form, IMessageFilter
             });
             var inactiveToggle = new CheckBox { Text = "Show removed employees", AutoSize = true, Margin = new Padding(12, 10, 0, 0) };
             inactiveToggle.CheckedChanged += (sender, args) => { int index = selectedIndex(); showInactive = inactiveToggle.Checked; reloadPicker(index); };
+            AddDialogButton(nameSettings, "Back up time records", 178, false, () => BackUpTimeRecords(dialog));
             nameSettings.Controls.Add(inactiveToggle);
             layout.Controls.Add(nameSettings, 0, 5);
             profileTimer.Tick += (sender, args) => refreshTotal();
@@ -984,6 +987,57 @@ internal sealed class TimeClock : Form, IMessageFilter
             dialog.ShowDialog(this);
         }
         if (restartingForUpdate) Close();
+    }
+
+    private void BackUpTimeRecords(Form owner)
+    {
+        if (!File.Exists(dataPath))
+        {
+            MessageBox.Show(owner, "There is no time records file to back up yet.", "Back up time records",
+                MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+
+        try
+        {
+            string backups = Path.Combine(Path.GetDirectoryName(dataPath), "Backups");
+            Directory.CreateDirectory(backups);
+            using (var save = new SaveFileDialog
+            {
+                Title = "Back up time records", Filter = "ClockIt time records (*.xml)|*.xml",
+                InitialDirectory = backups, DefaultExt = "xml", AddExtension = true, OverwritePrompt = false,
+                FileName = "ClockIt-time-records-" + DateTime.Now.ToString("yyyy-MM-dd-HHmmss", CultureInfo.InvariantCulture) + ".xml"
+            })
+            {
+                if (save.ShowDialog(owner) != DialogResult.OK) return;
+                CopyTimeRecords(dataPath, save.FileName);
+                MessageBox.Show(owner, "Verified backup saved to\n" + save.FileName, "Back up time records",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+        }
+        catch (Exception error)
+        {
+            MessageBox.Show(owner, "Could not save the backup. " + error.Message, "Back up time records",
+                MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+    }
+
+    private static void CopyTimeRecords(string source, string destination)
+    {
+        if (File.Exists(destination)) throw new IOException("Choose a new backup filename.");
+        using (var records = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+        using (var sha256 = SHA256.Create())
+        {
+            byte[] expected = sha256.ComputeHash(records);
+            records.Position = 0;
+            WriteAtomically(destination, output =>
+            {
+                records.CopyTo(output);
+                output.Position = 0;
+                if (!sha256.ComputeHash(output).SequenceEqual(expected))
+                    throw new IOException("The backup could not be verified.");
+            }, false);
+        }
     }
 
     private static string SupervisorEmployeeName(Employee employee)
@@ -1114,7 +1168,7 @@ internal sealed class TimeClock : Form, IMessageFilter
                     if (availableAtStartup != null && !AuthorizeSupervisor()) return;
 
                     message.Text = "Downloading and verifying " + update.VersionName + "…";
-                    await ClockItUpdater.InstallAsync(update, path);
+                    await ClockItUpdater.InstallAsync(update, path, dataPath);
                     busy = false;
                     dialog.DialogResult = DialogResult.OK;
                 }
@@ -2819,7 +2873,7 @@ internal sealed class TimeClock : Form, IMessageFilter
             return derivation.GetBytes(hashLength);
     }
 
-    private static void WriteAtomically(string path, Action<Stream> write)
+    private static void WriteAtomically(string path, Action<Stream> write, bool replaceExisting = true)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path));
         string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -2831,7 +2885,7 @@ internal sealed class TimeClock : Form, IMessageFilter
                 stream.Flush(true);
             }
 
-            if (File.Exists(path)) File.Replace(temporary, path, null);
+            if (replaceExisting && File.Exists(path)) File.Replace(temporary, path, null);
             else File.Move(temporary, path);
         }
         finally

@@ -8,6 +8,8 @@ Download the Windows executable from [Releases](../../releases) and open it. On 
 
 Select an employee in the supervisor panel to see their clock status, current-week hours, and shift history. The Monday–Sunday total includes time worked on open shifts and deducts unpaid breaks. The panel also lets you add, correct, or delete shifts. **Weekly export** previews completed shifts and employee totals, flags open shifts, and lets you save a PDF.
 
+Choose **Back up time records** in the supervisor panel to save a verified copy of employee and shift records, including open shifts. The save dialog starts in the local ClockIt backups folder and lets you choose another destination.
+
 Select **Set supervisor name** in the supervisor panel to show the supervisor's name on their clock screen and payroll reports. Existing shifts and the supervisor PIN stay with the same account.
 
 To remove a former employee, select their name in the supervisor panel and choose **Remove employee**. Their PIN stops working, while their inactive record and shifts remain available for payroll. Choose **Restore employee** to reactivate them. Close any open shift before removing an employee.
@@ -18,7 +20,7 @@ The large punch buttons and built-in keyboards support tablet use. After ten sec
 
 ## Update ClockIt!
 
-ClockIt checks for updates when it starts. If an update is available, select **Install and restart** and enter the supervisor PIN to approve it. You can also select **Check for updates** in the supervisor panel. ClockIt downloads the executable from the latest GitHub release, verifies the checksum, and restarts with the same local data.
+ClockIt checks for updates when it starts. If an update is available, select **Install and restart** and enter the supervisor PIN to approve it. You can also select **Check for updates** in the supervisor panel. Before replacing the executable, ClockIt verifies the download and saves a verified copy of the previous executable and punch records under `%LOCALAPPDATA%\ClockItUpdateRecovery`. The update uses the same live records. If the new app fails to start, ClockIt attempts to restart the previous executable.
 
 ## Build from source
 
