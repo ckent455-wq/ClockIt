@@ -4,6 +4,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
+using System.IO;
 using System.Media;
 using System.Windows.Forms;
 
@@ -96,6 +98,9 @@ internal sealed class FishbowlClock : Button
     private readonly SoundPlayer ufoCue;
     private SoundPlayer activeCue;
     private bool ufoCuePlayed;
+    private readonly string renderErrorLogPath;
+    private DateTime retryRenderAt;
+    private DateTime lastRenderErrorLogAt;
 
     public void SetFish(IEnumerable<int> employeeIndices)
     {
@@ -143,11 +148,7 @@ internal sealed class FishbowlClock : Button
             cue.Play();
             activeCue = cue;
         }
-        catch (InvalidOperationException error)
-        {
-            Debug.WriteLine(error);
-        }
-        catch (TimeoutException error)
+        catch (Exception error)
         {
             Debug.WriteLine(error);
         }
@@ -156,8 +157,9 @@ internal sealed class FishbowlClock : Button
     private void StopCue()
     {
         if (activeCue == null) return;
-        activeCue.Stop();
-        activeCue = null;
+        try { activeCue.Stop(); }
+        catch (Exception error) { Debug.WriteLine(error); }
+        finally { activeCue = null; }
     }
 
     private void PlayUfoCueIfDue(float progress)
@@ -186,15 +188,21 @@ internal sealed class FishbowlClock : Button
     private readonly Stopwatch swimming = new Stopwatch();
     private readonly Timer animation = new Timer { Interval = 33 };
 
-    public FishbowlClock()
+    public FishbowlClock(string renderErrorLogPath = null)
     {
+        this.renderErrorLogPath = renderErrorLogPath;
         var assembly = typeof(FishbowlClock).Assembly;
         sharkCue = new SoundPlayer(assembly.GetManifestResourceStream("SharkCue.wav"));
         sleighCue = new SoundPlayer(assembly.GetManifestResourceStream("SleighBells.wav"));
         ufoCue = new SoundPlayer(assembly.GetManifestResourceStream("UfoBeam.wav"));
         ufoCue.LoadAsync();
         DoubleBuffered = true;
-        animation.Tick += (sender, args) => Invalidate();
+        SetStyle(ControlStyles.Opaque, true);
+        animation.Tick += (sender, args) =>
+        {
+            if (transition.IsRunning) PlayUfoCueIfDue((float)transition.Elapsed.TotalSeconds / 4.5f);
+            Invalidate();
+        };
     }
 
     protected override void OnVisibleChanged(EventArgs args)
@@ -240,8 +248,58 @@ internal sealed class FishbowlClock : Button
 
     protected override void OnPaint(PaintEventArgs args)
     {
-        DrawScene(args.Graphics, (float)swimming.Elapsed.TotalSeconds);
-        if (transition.IsRunning) PlayUfoCueIfDue((float)transition.Elapsed.TotalSeconds / 4.5f);
+        DateTime now = DateTime.UtcNow;
+        if (now >= retryRenderAt)
+        {
+            try
+            {
+                GraphicsState frame = args.Graphics.Save();
+                try { DrawScene(args.Graphics, (float)swimming.Elapsed.TotalSeconds); }
+                finally { args.Graphics.Restore(frame); }
+                return;
+            }
+            catch (Exception error)
+            {
+                // WinForms can permanently replace a control with a red X when a paint exception escapes.
+                LogRenderError(error, now);
+                transition.Reset();
+                transitionFish = -1;
+                nextElfWalk = -1;
+                elfAnimation = null;
+                StopCue();
+                retryRenderAt = now.AddSeconds(1);
+            }
+        }
+
+        try
+        {
+            args.Graphics.Clear(BackColor);
+            TextRenderer.DrawText(args.Graphics, Text, Font, ClientRectangle, ForeColor,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
+        }
+        catch (Exception error)
+        {
+            LogRenderError(error, now);
+        }
+    }
+
+    private void LogRenderError(Exception error, DateTime now)
+    {
+        Debug.WriteLine(error);
+        if (string.IsNullOrEmpty(renderErrorLogPath) || now < lastRenderErrorLogAt.AddMinutes(5)) return;
+        lastRenderErrorLogAt = now;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(renderErrorLogPath));
+            File.AppendAllText(renderErrorLogPath, string.Format(CultureInfo.InvariantCulture,
+                "{0:O} | Season {1} | Elf {2} | Punch {3} | Clocked in {4} | Size {5}x{6}{7}{8}{7}{7}",
+                now, season, elfAnimation, transitionFish < 0 ? "None" : leaving ? clockOutAnimation.ToString() : "Arrival",
+                fish.Length, ClientSize.Width, ClientSize.Height, Environment.NewLine, error));
+        }
+        catch (Exception logError)
+        {
+            Debug.WriteLine(logError);
+        }
     }
 
     private void DrawScene(Graphics canvas, float time)
@@ -413,7 +471,8 @@ internal sealed class FishbowlClock : Button
         }
         if (nextElfWalk < 0 || time >= nextElfWalk + duration)
         {
-            nextElfWalk = time + sceneryRandom.Next(11 * 60, 13 * 60 + 1);
+            int delay = nextElfWalk < 0 ? sceneryRandom.Next(3, 7) : sceneryRandom.Next(20, 31);
+            nextElfWalk = time + delay;
             elfWalksRight = sceneryRandom.Next(2) == 0;
             elfAnimation = null;
         }

@@ -20,8 +20,8 @@ using System.Xml.Serialization;
 
 [assembly: AssemblyTitle("ClockIt!")]
 [assembly: AssemblyProduct("ClockIt!")]
-[assembly: AssemblyVersion("1.0.26.0")]
-[assembly: AssemblyFileVersion("1.0.26.0")]
+[assembly: AssemblyVersion("1.0.27.0")]
+[assembly: AssemblyFileVersion("1.0.27.0")]
 
 public class Employee
 {
@@ -140,7 +140,7 @@ internal sealed class TimeClock : Form, IMessageFilter
     private readonly Stopwatch inactivity = Stopwatch.StartNew();
     private ClockItUpdater.Update startupUpdate;
     private bool manualUpdateChecked;
-    private readonly FishbowlClock idleClock = new FishbowlClock();
+    private readonly FishbowlClock idleClock;
     private readonly TableLayoutPanel employeeView;
     private readonly TableLayoutPanel pinView;
     private readonly Label punchConfirmation = new Label();
@@ -198,6 +198,7 @@ internal sealed class TimeClock : Form, IMessageFilter
 
     private TimeClock(string dataDirectory)
     {
+        idleClock = new FishbowlClock(Path.Combine(dataDirectory, "fishbowl-render.log"));
         dataPath = Path.Combine(dataDirectory, "time-records.xml");
         supervisorPath = Path.Combine(dataDirectory, "supervisor-pin.txt");
         payrollEmailPath = Path.Combine(dataDirectory, "payroll-email.xml");
