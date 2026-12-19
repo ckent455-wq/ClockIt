@@ -471,8 +471,11 @@ internal sealed class FishbowlClock : Button
         }
         if (nextElfWalk < 0 || time >= nextElfWalk + duration)
         {
-            int delay = nextElfWalk < 0 ? sceneryRandom.Next(3, 7) : sceneryRandom.Next(20, 31);
-            nextElfWalk = time + delay;
+            const float interval = 3 * 60;
+            if (nextElfWalk < 0 || time >= nextElfWalk + interval)
+                nextElfWalk = time + interval;
+            else
+                nextElfWalk += interval;
             elfWalksRight = sceneryRandom.Next(2) == 0;
             elfAnimation = null;
         }
