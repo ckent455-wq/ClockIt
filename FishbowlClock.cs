@@ -16,7 +16,8 @@ internal sealed class FishbowlClock : Button
     private enum ClockOutAnimation { Caught, Floats, Eaten, Ufo, Rocket, Octopus, CandyCane, Present, MaskedDiver }
     private const float UfoBeamStart = 0.25f;
     private const float RocketLaunch = 0.55f;
-    private enum ElfAnimation { Briefcase, SnowmanMixUp, RunawayPresent, SledWipeout, BlastOff, FeedFish, Stumble }
+    // Keep night-only choices together at the end, starting with Stumble.
+    private enum ElfAnimation { Briefcase, SnowmanMixUp, RunawayPresent, SledWipeout, BlastOff, FeedFish, Stumble, Twerk }
     private const float MaskedDiverImpact = 0.47f;
     private const float WinterArrivalDuration = 6.8f;
     private const float WinterGiftRelease = 1.42f;
@@ -25,6 +26,7 @@ internal sealed class FishbowlClock : Button
     private const float WinterGiftFloor = 474;
     private const float ElfCrossingTime = 5.8f;
     private const float ElfWaveTime = 1.8f;
+    private const float ElfDanceTime = 4.4f;
     private const float ElfWalkDuration = ElfCrossingTime + ElfWaveTime;
     private const float ElfStumbleDuration = 8.8f;
     private const float SnowmanMixUpDuration = 10.6f;
@@ -467,6 +469,7 @@ internal sealed class FishbowlClock : Button
             case ElfAnimation.SledWipeout: duration = SledWipeoutDuration; break;
             case ElfAnimation.BlastOff: duration = ElfBlastOffDuration; break;
             case ElfAnimation.FeedFish: duration = ElfFeedingDuration; break;
+            case ElfAnimation.Twerk: duration = ElfCrossingTime + ElfDanceTime; break;
             default: duration = ElfWalkDuration; break;
         }
         if (nextElfWalk < 0 || time >= nextElfWalk + duration)
@@ -484,7 +487,8 @@ internal sealed class FishbowlClock : Button
         if (elapsed < 0) return;
         if (!elfAnimation.HasValue)
         {
-            int availableCount = (int)ElfAnimation.Stumble + (elfNightHours ? 1 : 0) - (canFeed ? 0 : 1);
+            int availableCount = elfNightHours ? (int)ElfAnimation.Twerk + 1 : (int)ElfAnimation.Stumble;
+            if (!canFeed) availableCount--;
             int pick = sceneryRandom.Next(availableCount);
             if (!canFeed && pick >= (int)ElfAnimation.FeedFish) pick++;
             elfAnimation = (ElfAnimation)pick;
@@ -500,8 +504,9 @@ internal sealed class FishbowlClock : Button
         GraphicsState elfLayer = canvas.Save();
         if (!launching) canvas.SetClip(bowl, CombineMode.Intersect);
         float pauseAge = elapsed - ElfCrossingTime / 2;
-        bool waving = !stumbling && pauseAge >= 0 && pauseAge < ElfWaveTime;
-        float walkingTime = elapsed - Math.Max(0, Math.Min(ElfWaveTime, pauseAge));
+        bool dancing = elfAnimation == ElfAnimation.Twerk;
+        bool waving = !dancing && !stumbling && pauseAge >= 0 && pauseAge < ElfWaveTime;
+        float walkingTime = elapsed - Math.Max(0, Math.Min(dancing ? ElfDanceTime : ElfWaveTime, pauseAge));
         float walk = walkingTime / ElfCrossingTime;
         float stride = (float)Math.Sin(walkingTime * 15) * Unit(Math.Abs(walkingTime - ElfCrossingTime / 2) / 0.22f);
         float lean = 0;
@@ -632,6 +637,12 @@ internal sealed class FishbowlClock : Button
         GraphicsState position = canvas.Save();
         canvas.TranslateTransform(x, floorY);
         canvas.ScaleTransform(snowmanMixUp || runawayPresent || sledWipeout || feeding || blastOff || waving || elfWalksRight ? 1 : -1, 1);
+        if (dancing && pauseAge >= 0 && pauseAge < ElfDanceTime)
+        {
+            DrawElfDance(canvas, pauseAge);
+            canvas.Restore(elfLayer);
+            return;
+        }
         using (var shadow = new SolidBrush(Color.FromArgb(alpha / 3, 28, 48, 74)))
         using (var coat = new SolidBrush(Color.FromArgb(alpha, 36, 155, 107)))
         using (var skin = new SolidBrush(Color.FromArgb(alpha, 251, 194, 144)))
@@ -738,6 +749,85 @@ internal sealed class FishbowlClock : Button
         }
         canvas.Restore(position);
         canvas.Restore(elfLayer);
+    }
+
+    private static void DrawElfDance(Graphics g, float age)
+    {
+        float edge = Math.Min(age, ElfDanceTime - age);
+        float turn = Unit(edge / 0.34f);
+        float squat = Unit((edge - 0.22f) / 0.42f);
+        squat *= squat * (3 - 2 * squat);
+        float energy = Unit((edge - 0.56f) / 0.22f);
+        // Four deliberate arch/tuck cycles, then six quicker pops.
+        float beat = Math.Max(0, age - 0.6f) * 2.5f;
+        double phase = 2 * Math.PI * (beat + 0.5 * Math.Max(0, beat - 4));
+        float pop = energy * (float)(0.82 * Math.Sin(phase) - 0.18 * Math.Sin(2 * phase));
+        float sway = energy * (float)Math.Sin(beat * Math.PI);
+        float hip = 1.5f * (1 - turn) + 3.6f * sway;
+        float waist = -21 + squat * 5 - 4 * pop;
+        float shoulder = 2 * (1 - turn) - sway;
+        float top = -31 + 8 * squat - pop;
+        using (var shadow = new SolidBrush(Color.FromArgb(85, 28, 48, 74)))
+        using (var green = new SolidBrush(Color.FromArgb(36, 155, 107)))
+        using (var dark = new SolidBrush(Color.FromArgb(22, 69, 57)))
+        using (var red = new SolidBrush(Color.FromArgb(217, 64, 80)))
+        using (var skin = new SolidBrush(Color.FromArgb(251, 194, 144)))
+        using (var hair = new SolidBrush(Color.FromArgb(132, 62, 34)))
+        using (var leg = new Pen(red, 5) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+        using (var arm = new Pen(green, 5) { LineJoin = LineJoin.Round })
+        using (var seam = new Pen(dark, 1.4f))
+        {
+            g.FillEllipse(shadow, -16 - 5 * turn, -3, 32 + 10 * turn, 6);
+            foreach (int side in new[] { -1, 1 })
+            {
+                float foot = side * (5 + 9 * turn) + 3 * (1 - turn);
+                float knee = foot + side * squat * (3 + pop);
+                g.DrawLine(leg, foot, -4, knee, -10);
+                g.DrawLine(leg, knee, -10, hip + side * 5, waist + 3);
+                g.FillEllipse(Brushes.Cornsilk, foot - 2.5f, -9, 5, 2);
+                g.FillEllipse(dark, foot - 6 + side * 2 * turn, -6, 12, 6);
+                float hand = side * (10 + 6 * squat);
+                g.DrawLines(arm, new[] { new PointF(shoulder + side * 6, top),
+                    new PointF(hand + side * 3 * squat, top + 4), new PointF(hand, -20 + 8 * squat) });
+                g.FillEllipse(skin, hand - 3, -23 + 8 * squat, 6, 6);
+            }
+            g.FillPolygon(green, new[] { new PointF(shoulder - 8, top), new PointF(shoulder + 8, top),
+                new PointF(hip + 10, waist + 5), new PointF(hip - 10, waist + 5) });
+            g.FillEllipse(red, shoulder - 10, top - 3, 20, 7);
+            var head = g.Save();
+            g.TranslateTransform(shoulder, top + 31);
+            g.RotateTransform(-4 * sway + 5 * (float)Math.Sin(phase - 0.6) * energy);
+            g.FillPolygon(skin, new[] { new Point(-15,-43), new Point(15,-43), new Point(0,-32) });
+            g.FillEllipse(skin, -10, -48, 22, 17);
+            if (turn < 0.5f) g.FillEllipse(dark, 7 + 6 * turn, -42, 3, 3);
+            g.FillEllipse(hair, -11, -51, 5 + 17 * turn, 19);
+            g.TranslateTransform(-2 * turn, 0);
+            DrawElfHat(g, 255);
+            g.Restore(head);
+
+            // Foreshorten the coat and curve its belt as the pelvis tilts.
+            g.TranslateTransform(hip, waist);
+            g.RotateTransform(8 * sway);
+            g.ScaleTransform(1 + 0.16f * squat + 0.07f * pop, 1 + 0.14f * pop);
+            // The fabric trails the rise, then rebounds as the hips reverse.
+            using (var highlight = new SolidBrush(Color.FromArgb(75, 193, 124)))
+            {
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    double lag = phase - 1.1 + side * 0.27;
+                    float bounce = energy * (float)(1.85 * Math.Cos(lag) - 0.6 * Math.Sin(2 * lag));
+                    float width = 11 + 2 * squat - bounce * 0.55f;
+                    float height = 8 + 3 * squat + bounce;
+                    float left = side * (4.5f + squat) - width / 2;
+                    float y = -2 + bounce * 0.35f;
+                    g.FillEllipse(green, left, y, width, height);
+                    g.DrawArc(seam, left, y, width, height, 12, 156);
+                    g.FillEllipse(highlight, left + 3, y + 3, 5, 2);
+                }
+            }
+            using (var belt = new Pen(dark, 3.5f))
+                g.DrawBezier(belt, -10, 0, -4, -3 * pop, 4, -3 * pop, 10, 0);
+        }
     }
 
     private static void DrawElfBlastCloud(Graphics canvas, GraphicsPath bowl, float age)
